@@ -37,6 +37,7 @@ struct lcore_conf {
 enum cdev_type {
 	CDEV_TYPE_CRYPTO_CN9K = 1,
 	CDEV_TYPE_CRYPTO_CN10K,
+	CDEV_TYPE_CRYPTO_CN20K,
 };
 
 struct test_ctx {
@@ -94,8 +95,14 @@ cryptodev_init(struct test_ctx *ctx, uint8_t nb_lcores)
 		goto cdev_init;
 	}
 
-	if (dev_cnt == 0)
-		return -1;
+	dev_cnt = rte_cryptodev_devices_get("crypto_cn20k", ctx->enabled_cdevs,
+					    RTE_CRYPTO_MAX_DEVS);
+	if (dev_cnt) {
+		ctx->cdev_type = CDEV_TYPE_CRYPTO_CN20K;
+		goto cdev_init;
+	}
+
+	return -1;
 
 cdev_init:
 	socket_id = rte_socket_id();
@@ -391,7 +398,7 @@ cptr_ctx_init(struct test_ctx *test_ctx, struct test_case_params *tc_params)
 		printf("Could not allocate context buffers\n");
 		return TEST_FAILED;
 	}
-	tc_params->cptr = RTE_PTR_ALIGN_CEIL(test_ctx->cptrs[0], ROC_ALIGN);
+	tc_params->cptr = RTE_PTR_ALIGN_CEIL(test_ctx->cptrs[0], ROC_CPTR_ALIGN);
 	ctx = tc_params->cptr;
 
 	switch (opcode_major) {
@@ -548,7 +555,8 @@ asym_rsa_inst_populate(struct cpt_inst_s *inst, struct test_case_params *tc_para
 	inst->w4.s.param1 = mod_len;
 	inst->w4.s.param2 = ROC_AE_CPT_BLOCK_TYPE2 | ((uint16_t)(exp_len) << 1);
 	inst->w4.s.dlen = dlen;
-	inst->w7.s.egrp = ROC_CPT_DFLT_ENG_GRP_AE;
+	inst->w7.s.egrp = ctx.cdev_type == CDEV_TYPE_CRYPTO_CN20K ?
+		ROC_CN20K_CPT_DFLT_ENG_GRP_AE : ROC_CPT_DFLT_ENG_GRP_AE;
 }
 
 static void
@@ -571,11 +579,13 @@ inst_populate(struct cpt_inst_s *inst, struct test_case_params *tc_params)
 		pt_inst_populate(inst, tc_params);
 		break;
 	case ROC_SE_MAJOR_OP_FC:
-		inst->w7.s.egrp = ROC_CPT_DFLT_ENG_GRP_SE_IE;
+		inst->w7.s.egrp = ctx.cdev_type == CDEV_TYPE_CRYPTO_CN20K ?
+			ROC_CN20K_CPT_DFLT_ENG_GRP_SE : ROC_CPT_DFLT_ENG_GRP_SE_IE;
 		fc_inst_populate(inst, tc_params);
 		break;
 	case ROC_IE_OT_MAJOR_OP_PROCESS_OUTBOUND_IPSEC:
-		inst->w7.s.egrp = ROC_CPT_DFLT_ENG_GRP_SE_IE;
+		inst->w7.s.egrp = ctx.cdev_type == CDEV_TYPE_CRYPTO_CN20K ?
+			ROC_CN20K_CPT_DFLT_ENG_GRP_SE : ROC_CPT_DFLT_ENG_GRP_SE_IE;
 		ipsec_inst_populate(inst, tc_params);
 		break;
 	case ROC_AE_MAJOR_OP_MODEX:
@@ -608,7 +618,7 @@ test_cpt_raw_api(struct test_ctx *ctx, struct test_case_params *tc_params, int n
 		return TEST_FAILED;
 	}
 
-	if (tc_params->ctx_val && ctx->cdev_type != CDEV_TYPE_CRYPTO_CN10K)
+	if (tc_params->ctx_val && ctx->cdev_type == CDEV_TYPE_CRYPTO_CN9K)
 		return TEST_SKIPPED;
 
 
@@ -810,7 +820,7 @@ int main(int argc, char **argv)
 		goto mempool_fini;
 	}
 
-	if (ctx.cdev_type == CDEV_TYPE_CRYPTO_CN10K) {
+	if (ctx.cdev_type != CDEV_TYPE_CRYPTO_CN9K) {
 		ret = rte_pmd_cnxk_crypto_qp_stats_get(qptr, &stats);
 		if (ret < 0) {
 			printf("\nstats get failed\n");

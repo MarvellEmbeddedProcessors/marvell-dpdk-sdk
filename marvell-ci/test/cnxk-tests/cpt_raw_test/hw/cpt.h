@@ -9,6 +9,12 @@
 
 #define ROC_ALIGN	128
 
+#if defined(ROC_PLATFORM_CN10K) || defined(ROC_PLATFORM_CN9K)
+#define ROC_CPTR_ALIGN	128
+#else
+#define ROC_CPTR_ALIGN	256
+#endif
+
 /* Completion codes */
 #define CPT_COMP_NOT_DONE (0x0ull)
 #define CPT_COMP_GOOD	  (0x1ull)
@@ -18,10 +24,14 @@
 #define CPT_COMP_INSTERR  (0x5ull)
 #define CPT_COMP_WARN	  (0x6ull) /* [CN10K, .) */
 
-/* Default engine groups */
+/* Default engine groups (CN9K/CN10K) */
 #define ROC_CPT_DFLT_ENG_GRP_SE	   0UL
 #define ROC_CPT_DFLT_ENG_GRP_SE_IE 1UL
 #define ROC_CPT_DFLT_ENG_GRP_AE	   2UL
+
+/* Default engine groups (CN20K) */
+#define ROC_CN20K_CPT_DFLT_ENG_GRP_SE	ROC_CPT_DFLT_ENG_GRP_SE
+#define ROC_CN20K_CPT_DFLT_ENG_GRP_AE	1UL
 
 union cpt_inst_w4 {
 	uint64_t u64;
