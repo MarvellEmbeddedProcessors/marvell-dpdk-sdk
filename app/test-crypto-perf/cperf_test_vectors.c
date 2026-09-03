@@ -6,6 +6,7 @@
 #include <rte_malloc.h>
 
 #include "cperf_test_vectors.h"
+#include "cperf_test_vector_parsing.h"
 
 struct
 cperf_modex_test_data modex_perf_data[10] = {
@@ -11445,7 +11446,7 @@ cperf_test_vector_get_dummy(struct cperf_options *options)
 {
 	struct cperf_test_vector *t_vec;
 
-	t_vec = (struct cperf_test_vector *)rte_malloc(NULL,
+	t_vec = (struct cperf_test_vector *)rte_zmalloc(NULL,
 			sizeof(struct cperf_test_vector), 0);
 	if (t_vec == NULL)
 		return t_vec;
@@ -11458,6 +11459,97 @@ cperf_test_vector_get_dummy(struct cperf_options *options)
 		t_vec->modex.exp = options->modex_data->exponent.data;
 		t_vec->modex.mlen = options->modex_data->modulus.len;
 		t_vec->modex.elen = options->modex_data->exponent.len;
+
+	} else if (options->op_type == CPERF_ASYM_MLKEM512 ||
+			options->op_type == CPERF_ASYM_MLKEM768 ||
+			options->op_type == CPERF_ASYM_MLKEM1024) {
+		const struct cperf_mlkem_test_data *d = options->mlkem_data;
+
+		if (d->ek.length > 0) {
+			t_vec->mlkem.ek.data = rte_malloc(NULL, d->ek.length, 0);
+			if (t_vec->mlkem.ek.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mlkem.ek.data, d->ek.data, d->ek.length);
+			t_vec->mlkem.ek.length = d->ek.length;
+		}
+		if (d->dk.length > 0) {
+			t_vec->mlkem.dk.data = rte_malloc(NULL, d->dk.length, 0);
+			if (t_vec->mlkem.dk.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mlkem.dk.data, d->dk.data, d->dk.length);
+			t_vec->mlkem.dk.length = d->dk.length;
+		}
+		if (d->message.length > 0) {
+			t_vec->mlkem.message.data = rte_malloc(NULL, d->message.length, 0);
+			if (t_vec->mlkem.message.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mlkem.message.data, d->message.data, d->message.length);
+			t_vec->mlkem.message.length = d->message.length;
+		}
+		t_vec->mlkem.cipher.data = rte_malloc(NULL,
+				(size_t)d->cipher.length * options->nb_descriptors, 0);
+		if (t_vec->mlkem.cipher.data == NULL)
+			goto err_free;
+		memcpy(t_vec->mlkem.cipher.data, d->cipher.data, d->cipher.length);
+		t_vec->mlkem.cipher.length = d->cipher.length;
+		if (d->sk.length > 0) {
+			t_vec->mlkem.sk.data = rte_malloc(NULL,
+					(size_t)d->sk.length * options->nb_descriptors, 0);
+			if (t_vec->mlkem.sk.data == NULL)
+				goto err_free;
+			t_vec->mlkem.sk.length = d->sk.length;
+		}
+
+	} else if (options->op_type == CPERF_ASYM_MLDSA44 ||
+			options->op_type == CPERF_ASYM_MLDSA65 ||
+			options->op_type == CPERF_ASYM_MLDSA87) {
+		const struct cperf_mldsa_test_data *d = options->mldsa_data;
+
+		if (d->privkey.length > 0) {
+			t_vec->mldsa.privkey.data = rte_malloc(NULL, d->privkey.length, 0);
+			if (t_vec->mldsa.privkey.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mldsa.privkey.data, d->privkey.data, d->privkey.length);
+			t_vec->mldsa.privkey.length = d->privkey.length;
+		}
+		if (d->pubkey.length > 0) {
+			t_vec->mldsa.pubkey.data = rte_malloc(NULL, d->pubkey.length, 0);
+			if (t_vec->mldsa.pubkey.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mldsa.pubkey.data, d->pubkey.data, d->pubkey.length);
+			t_vec->mldsa.pubkey.length = d->pubkey.length;
+		}
+		t_vec->mldsa.message.data = rte_malloc(NULL, d->message.length, 0);
+		if (t_vec->mldsa.message.data == NULL)
+			goto err_free;
+		memcpy(t_vec->mldsa.message.data, d->message.data, d->message.length);
+		t_vec->mldsa.message.length = d->message.length;
+		t_vec->mldsa.sign.data = rte_malloc(NULL,
+				(size_t)d->sign.length * options->nb_descriptors, 0);
+		if (t_vec->mldsa.sign.data == NULL)
+			goto err_free;
+		t_vec->mldsa.sign.length = d->sign.length;
+		if (d->ctx.length > 0) {
+			t_vec->mldsa.ctx.data = rte_malloc(NULL, d->ctx.length, 0);
+			if (t_vec->mldsa.ctx.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mldsa.ctx.data, d->ctx.data, d->ctx.length);
+			t_vec->mldsa.ctx.length = d->ctx.length;
+		}
+		if (d->seed.length > 0) {
+			t_vec->mldsa.seed.data = rte_malloc(NULL, d->seed.length, 0);
+			if (t_vec->mldsa.seed.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mldsa.seed.data, d->seed.data, d->seed.length);
+			t_vec->mldsa.seed.length = d->seed.length;
+		}
+		if (d->mu.length > 0) {
+			t_vec->mldsa.mu.data = rte_malloc(NULL, d->mu.length, 0);
+			if (t_vec->mldsa.mu.data == NULL)
+				goto err_free;
+			memcpy(t_vec->mldsa.mu.data, d->mu.data, d->mu.length);
+			t_vec->mldsa.mu.length = d->mu.length;
+		}
 	}
 
 	if (options->op_type ==	CPERF_PDCP || options->op_type == CPERF_TLS ||
@@ -11646,4 +11738,7 @@ cperf_test_vector_get_dummy(struct cperf_options *options)
 		t_vec->aead_iv.length = options->aead_iv_sz;
 	}
 	return t_vec;
+err_free:
+	free_test_vector(t_vec, options);
+	return NULL;
 }

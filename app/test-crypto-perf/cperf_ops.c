@@ -214,12 +214,17 @@ cperf_set_ops_asym_mlkem(struct rte_crypto_op **ops,
 		uint32_t dst_buf_offset __rte_unused, uint16_t nb_ops,
 		void *sess,
 		const struct cperf_options *options,
-		const struct cperf_test_vector *test_vector __rte_unused,
+		const struct cperf_test_vector *test_vector,
 		uint16_t iv_offset __rte_unused,
 		uint32_t *imix_idx __rte_unused,
 		uint64_t *tsc_start __rte_unused)
 {
 	uint16_t i;
+
+	if (options->asym_op_type != RTE_CRYPTO_ASYM_OP_ENCRYPT &&
+			options->asym_op_type != RTE_CRYPTO_ASYM_OP_DECRYPT)
+		rte_panic("Unsupported ML-KEM operation type %d\n",
+			  options->asym_op_type);
 
 	for (i = 0; i < nb_ops; i++) {
 		struct rte_crypto_asym_op *asym_op = ops[i]->asym;
@@ -229,24 +234,25 @@ cperf_set_ops_asym_mlkem(struct rte_crypto_op **ops,
 
 		if (options->asym_op_type == RTE_CRYPTO_ASYM_OP_ENCRYPT) {
 			asym_op->mlkem.op = RTE_CRYPTO_ML_KEM_OP_ENCAP;
-			asym_op->mlkem.encap.ek.data = options->mlkem_data->ek.data;
-			asym_op->mlkem.encap.ek.length = options->mlkem_data->ek.length;
-			asym_op->mlkem.encap.cipher.data = options->mlkem_data->cipher.data;
-			asym_op->mlkem.encap.cipher.length = options->mlkem_data->cipher.length;
-			asym_op->mlkem.encap.sk.data = options->mlkem_data->sk.data;
-			asym_op->mlkem.encap.sk.length = options->mlkem_data->sk.length;
-			asym_op->mlkem.encap.message.data = options->mlkem_data->message.data;
-			asym_op->mlkem.encap.message.length = options->mlkem_data->message.length;
+			asym_op->mlkem.encap.ek.data = test_vector->mlkem.ek.data;
+			asym_op->mlkem.encap.ek.length = test_vector->mlkem.ek.length;
+			asym_op->mlkem.encap.cipher.data = test_vector->mlkem.cipher.data +
+					(i * test_vector->mlkem.cipher.length);
+			asym_op->mlkem.encap.cipher.length = test_vector->mlkem.cipher.length;
+			asym_op->mlkem.encap.sk.data = test_vector->mlkem.sk.data +
+					(i * test_vector->mlkem.sk.length);
+			asym_op->mlkem.encap.sk.length = test_vector->mlkem.sk.length;
+			asym_op->mlkem.encap.message.data = test_vector->mlkem.message.data;
+			asym_op->mlkem.encap.message.length = test_vector->mlkem.message.length;
 		} else if (options->asym_op_type == RTE_CRYPTO_ASYM_OP_DECRYPT) {
 			asym_op->mlkem.op = RTE_CRYPTO_ML_KEM_OP_DECAP;
-			asym_op->mlkem.decap.dk.data = options->mlkem_data->dk.data;
-			asym_op->mlkem.decap.dk.length = options->mlkem_data->dk.length;
-			asym_op->mlkem.decap.cipher.data = options->mlkem_data->cipher.data;
-			asym_op->mlkem.decap.cipher.length = options->mlkem_data->cipher.length;
-			asym_op->mlkem.decap.sk.data = options->mlkem_data->sk.data;
-			asym_op->mlkem.decap.sk.length = options->mlkem_data->sk.length;
-		} else {
-			rte_panic("Unsupported ML-KEM operation type %d\n", options->asym_op_type);
+			asym_op->mlkem.decap.dk.data = test_vector->mlkem.dk.data;
+			asym_op->mlkem.decap.dk.length = test_vector->mlkem.dk.length;
+			asym_op->mlkem.decap.cipher.data = test_vector->mlkem.cipher.data;
+			asym_op->mlkem.decap.cipher.length = test_vector->mlkem.cipher.length;
+			asym_op->mlkem.decap.sk.data = test_vector->mlkem.sk.data +
+					(i * test_vector->mlkem.sk.length);
+			asym_op->mlkem.decap.sk.length = test_vector->mlkem.sk.length;
 		}
 	}
 }
@@ -257,12 +263,17 @@ cperf_set_ops_asym_mldsa(struct rte_crypto_op **ops,
 		uint32_t dst_buf_offset __rte_unused, uint16_t nb_ops,
 		void *sess,
 		const struct cperf_options *options,
-		const struct cperf_test_vector *test_vector __rte_unused,
+		const struct cperf_test_vector *test_vector,
 		uint16_t iv_offset __rte_unused,
 		uint32_t *imix_idx __rte_unused,
 		uint64_t *tsc_start __rte_unused)
 {
 	uint16_t i;
+
+	if (options->asym_op_type != RTE_CRYPTO_ASYM_OP_SIGN &&
+			options->asym_op_type != RTE_CRYPTO_ASYM_OP_VERIFY)
+		rte_panic("Unsupported ML-DSA operation type %d\n",
+			  options->asym_op_type);
 
 	for (i = 0; i < nb_ops; i++) {
 		struct rte_crypto_asym_op *asym_op = ops[i]->asym;
@@ -272,34 +283,33 @@ cperf_set_ops_asym_mldsa(struct rte_crypto_op **ops,
 
 		if (options->asym_op_type == RTE_CRYPTO_ASYM_OP_SIGN) {
 			asym_op->mldsa.op = RTE_CRYPTO_ML_DSA_OP_SIGN;
-			asym_op->mldsa.siggen.privkey.data = options->mldsa_data->privkey.data;
-			asym_op->mldsa.siggen.privkey.length = options->mldsa_data->privkey.length;
-			asym_op->mldsa.siggen.message.data = options->mldsa_data->message.data;
-			asym_op->mldsa.siggen.message.length = options->mldsa_data->message.length;
-			asym_op->mldsa.siggen.sign.data = options->mldsa_data->sign.data;
-			asym_op->mldsa.siggen.sign.length = options->mldsa_data->sign.length;
-			asym_op->mldsa.siggen.ctx.data = options->mldsa_data->ctx.data;
-			asym_op->mldsa.siggen.ctx.length = options->mldsa_data->ctx.length;
-			asym_op->mldsa.siggen.seed.data = options->mldsa_data->seed.data;
-			asym_op->mldsa.siggen.seed.length = options->mldsa_data->seed.length;
-			asym_op->mldsa.siggen.mu.data = options->mldsa_data->mu.data;
-			asym_op->mldsa.siggen.mu.length = options->mldsa_data->mu.length;
+			asym_op->mldsa.siggen.privkey.data = test_vector->mldsa.privkey.data;
+			asym_op->mldsa.siggen.privkey.length = test_vector->mldsa.privkey.length;
+			asym_op->mldsa.siggen.message.data = test_vector->mldsa.message.data;
+			asym_op->mldsa.siggen.message.length = test_vector->mldsa.message.length;
+			asym_op->mldsa.siggen.sign.data = test_vector->mldsa.sign.data +
+					(i * test_vector->mldsa.sign.length);
+			asym_op->mldsa.siggen.sign.length = test_vector->mldsa.sign.length;
+			asym_op->mldsa.siggen.ctx.data = test_vector->mldsa.ctx.data;
+			asym_op->mldsa.siggen.ctx.length = test_vector->mldsa.ctx.length;
+			asym_op->mldsa.siggen.seed.data = test_vector->mldsa.seed.data;
+			asym_op->mldsa.siggen.seed.length = test_vector->mldsa.seed.length;
+			asym_op->mldsa.siggen.mu.data = test_vector->mldsa.mu.data;
+			asym_op->mldsa.siggen.mu.length = test_vector->mldsa.mu.length;
 			asym_op->mldsa.siggen.hash = options->mldsa_data->hash;
 		} else if (options->asym_op_type == RTE_CRYPTO_ASYM_OP_VERIFY) {
 			asym_op->mldsa.op = RTE_CRYPTO_ML_DSA_OP_VERIFY;
-			asym_op->mldsa.sigver.pubkey.data = options->mldsa_data->pubkey.data;
-			asym_op->mldsa.sigver.pubkey.length = options->mldsa_data->pubkey.length;
-			asym_op->mldsa.sigver.message.data = options->mldsa_data->message.data;
-			asym_op->mldsa.sigver.message.length = options->mldsa_data->message.length;
-			asym_op->mldsa.sigver.sign.data = options->mldsa_data->sign.data;
-			asym_op->mldsa.sigver.sign.length = options->mldsa_data->sign.length;
-			asym_op->mldsa.sigver.ctx.data = options->mldsa_data->ctx.data;
-			asym_op->mldsa.sigver.ctx.length = options->mldsa_data->ctx.length;
-			asym_op->mldsa.sigver.mu.data = options->mldsa_data->mu.data;
-			asym_op->mldsa.sigver.mu.length = options->mldsa_data->mu.length;
+			asym_op->mldsa.sigver.pubkey.data = test_vector->mldsa.pubkey.data;
+			asym_op->mldsa.sigver.pubkey.length = test_vector->mldsa.pubkey.length;
+			asym_op->mldsa.sigver.message.data = test_vector->mldsa.message.data;
+			asym_op->mldsa.sigver.message.length = test_vector->mldsa.message.length;
+			asym_op->mldsa.sigver.sign.data = test_vector->mldsa.sign.data;
+			asym_op->mldsa.sigver.sign.length = test_vector->mldsa.sign.length;
+			asym_op->mldsa.sigver.ctx.data = test_vector->mldsa.ctx.data;
+			asym_op->mldsa.sigver.ctx.length = test_vector->mldsa.ctx.length;
+			asym_op->mldsa.sigver.mu.data = test_vector->mldsa.mu.data;
+			asym_op->mldsa.sigver.mu.length = test_vector->mldsa.mu.length;
 			asym_op->mldsa.sigver.hash = options->mldsa_data->hash;
-		} else {
-			rte_panic("Unsupported ML-DSA operation type %d\n", options->asym_op_type);
 		}
 	}
 }

@@ -24,6 +24,18 @@ free_test_vector(struct cperf_test_vector *vector, struct cperf_options *opts)
 	rte_free(vector->auth_iv.data);
 	rte_free(vector->aad.data);
 	rte_free(vector->digest.data);
+	rte_free(vector->mlkem.ek.data);
+	rte_free_sensitive(vector->mlkem.dk.data);
+	rte_free(vector->mlkem.message.data);
+	rte_free(vector->mlkem.cipher.data);
+	rte_free_sensitive(vector->mlkem.sk.data);
+	rte_free_sensitive(vector->mldsa.privkey.data);
+	rte_free(vector->mldsa.pubkey.data);
+	rte_free(vector->mldsa.message.data);
+	rte_free(vector->mldsa.sign.data);
+	rte_free(vector->mldsa.ctx.data);
+	rte_free(vector->mldsa.seed.data);
+	rte_free(vector->mldsa.mu.data);
 
 	if (opts->test_file != NULL) {
 		rte_free(vector->plaintext.data);
