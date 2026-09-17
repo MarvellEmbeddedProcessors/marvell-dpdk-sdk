@@ -644,6 +644,10 @@ cnxk_map_actions(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *attr,
 			break;
 		case RTE_FLOW_ACTION_TYPE_SAMPLE:
 			act_sample = actions->conf;
+			if (act_sample == NULL || act_sample->actions == NULL) {
+				plt_err("Invalid sample action configuration");
+				goto err_exit;
+			}
 			in_sample_actions->ratio = act_sample->ratio;
 			rc = roc_npc_parse_sample_subaction(eth_dev, act_sample->actions,
 							    in_sample_actions);
