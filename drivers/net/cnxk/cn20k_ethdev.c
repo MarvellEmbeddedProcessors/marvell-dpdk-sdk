@@ -8,6 +8,24 @@
 #include "cn20k_rx.h"
 #include "cn20k_tx.h"
 
+static uint64_t
+cn20k_mp_buf_sz_calc(struct rte_mempool *mp)
+{
+	return ((mp->elt_size + mp->header_size + mp->trailer_size) & 0xFFFFFFFFULL) |
+	       ((uint64_t)mp->header_size << 32);
+}
+
+static uint64_t
+cn20k_mp_buf_sz_from_inl(struct cnxk_eth_dev *dev, struct rte_mempool *mp)
+{
+	struct roc_nix_rq *inl_rq = roc_nix_inl_dev_rq(&dev->nix);
+
+	if (inl_rq && inl_rq->inl_dev_refs && inl_rq->lpb_mp)
+		return cn20k_mp_buf_sz_calc((struct rte_mempool *)inl_rq->lpb_mp);
+
+	return cn20k_mp_buf_sz_calc(mp);
+}
+
 static uint16_t
 nix_rx_offload_flags(struct rte_eth_dev *eth_dev)
 {
@@ -329,9 +347,9 @@ cn20k_nix_rx_queue_setup(struct rte_eth_dev *eth_dev, uint16_t qid, uint16_t nb_
 		rxq_sp = cnxk_eth_rxq_to_sp(rxq);
 		buf_mp = rxq_sp->qconf.mp;
 	}
-	rxq->mp_buf_sz =
-		(buf_mp->elt_size + buf_mp->header_size + buf_mp->trailer_size) & 0xFFFFFFFF;
-	rxq->mp_buf_sz |= (uint64_t)buf_mp->header_size << 32;
+
+	/* Inline security/reassembly uses the first eth RQ pool (see inl_rq->lpb_mp). */
+	rxq->mp_buf_sz = cn20k_mp_buf_sz_from_inl(dev, buf_mp);
 
 	/* Setup security related info */
 	if (dev->rx_offload_flags & NIX_RX_OFFLOAD_SECURITY_F) {
@@ -376,14 +394,16 @@ cn20k_nix_rx_queue_bufsize_update(struct rte_eth_dev *eth_dev)
 {
 	struct cnxk_eth_dev *dev = cnxk_eth_pmd_priv(eth_dev);
 	struct cn20k_eth_rxq *rxq;
+	uint64_t mp_buf_sz;
 
 	if (!eth_dev->data->nb_rx_queues)
 		return;
 
 	rxq = eth_dev->data->rx_queues[0];
+	mp_buf_sz = cn20k_mp_buf_sz_from_inl(dev, cnxk_eth_rxq_to_sp(rxq)->qconf.mp);
 
 	/* Store bufsize in lookup mem */
-	cnxk_nix_lookup_mem_bufsize_set(dev, rxq->mp_buf_sz);
+	cnxk_nix_lookup_mem_bufsize_set(dev, mp_buf_sz);
 }
 
 static int
