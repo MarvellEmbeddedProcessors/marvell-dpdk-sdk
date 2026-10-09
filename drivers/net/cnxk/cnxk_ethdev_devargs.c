@@ -107,7 +107,8 @@ parse_flow_max_priority(const char *key, const char *value, void *extra_args)
 
 	val = atoi(value);
 
-	if (val < 1 || val > ROC_NPC_MAX_MCAM_PRIORITY)
+	if (val < 1 || val > (roc_model_is_cn20k() ? ROC_NPC_MAX_MCAM_PRIORITY_CN20K :
+						     ROC_NPC_MAX_MCAM_PRIORITY))
 		return -EINVAL;
 
 	*(uint16_t *)extra_args = val;
@@ -442,7 +443,7 @@ null_devargs:
 	dev->npc.flow_prealloc_size = flow_prealloc_size;
 
 	if (roc_model_is_cn20k())
-		dev->npc.flow_max_priority = ROC_NPC_MAX_MCAM_PRIORITY;
+		dev->npc.flow_max_priority = ROC_NPC_MAX_MCAM_PRIORITY_CN20K;
 	else
 		dev->npc.flow_max_priority = flow_max_priority;
 
