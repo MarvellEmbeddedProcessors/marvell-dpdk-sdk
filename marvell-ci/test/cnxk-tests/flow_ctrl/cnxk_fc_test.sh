@@ -75,6 +75,9 @@ function verify_fc_state()
 	if [[ -d /sys/kernel/debug/cn10k ]]; then
 		debug_dir="/sys/kernel/debug/cn10k"
 	fi
+	if [[ -d /sys/kernel/debug/cn20k ]]; then
+		debug_dir="/sys/kernel/debug/cn20k"
+	fi
 
 	cq_ctx="$debug_dir/nix/cq_ctx"
 	rsrc_alloc="$debug_dir/rsrc_alloc"
@@ -112,6 +115,9 @@ function verify_pfc_state()
 	debug_dir="/sys/kernel/debug/octeontx2"
 	if [[ -d /sys/kernel/debug/cn10k ]]; then
 		debug_dir="/sys/kernel/debug/cn10k"
+	fi
+	if [[ -d /sys/kernel/debug/cn20k ]]; then
+		debug_dir="/sys/kernel/debug/cn20k"
 	fi
 
 	cq_ctx="$debug_dir/nix/cq_ctx"

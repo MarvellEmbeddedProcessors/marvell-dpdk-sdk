@@ -162,7 +162,7 @@ fi
 
 port_id_primd=`sed -n '/detach/,/quit/p' $out_prim | \
 	grep -A 1 "list all etherdev" | tail -n1 | awk '{print $2}'`
-port_id_secd=`cat $out_sec | tail -n1 | awk '{print $2}'`
+port_id_secd=`grep -avE "^[A-Z0-9_]+: " $out_sec | tail -n1 | awk '{print $2}'`
 
 
 if [ "$port_id_primd" = "$port_id_secd" ]; then
