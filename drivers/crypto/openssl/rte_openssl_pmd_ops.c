@@ -847,10 +847,10 @@ openssl_pmd_info_get(struct rte_cryptodev *dev,
 	if (dev_info != NULL) {
 		dev_info->driver_id = dev->driver_id;
 		dev_info->feature_flags = dev->feature_flags;
-		dev_info->capabilities = openssl_pmd_capabilities;
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
-		if (openssl_pmd_caps_active[0].op != RTE_CRYPTO_OP_TYPE_UNDEFINED)
-			dev_info->capabilities = openssl_pmd_caps_active;
+		dev_info->capabilities = openssl_pmd_caps_active;
+#else
+		dev_info->capabilities = openssl_pmd_capabilities;
 #endif
 		dev_info->max_nb_queue_pairs = internals->max_nb_qpairs;
 		/* No limit of number of sessions */
