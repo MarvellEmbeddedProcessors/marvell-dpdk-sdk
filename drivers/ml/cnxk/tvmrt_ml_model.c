@@ -3,6 +3,7 @@
  */
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +80,7 @@ tvmrt_ml_model_blob_parse(struct rte_ml_model_params *params, struct tvmrt_ml_mo
 	bool object_found[ML_TVMRT_MODEL_OBJECT_MAX] = {false, false, false};
 	struct archive_entry *entry;
 	struct archive *a;
+	int64_t entry_size;
 	uint8_t i;
 	int ret;
 
@@ -100,8 +102,17 @@ tvmrt_ml_model_blob_parse(struct rte_ml_model_params *params, struct tvmrt_ml_mo
 		for (i = 0; i < ML_TVMRT_MODEL_OBJECT_MAX; i++) {
 			if (!object_found[i] &&
 			    (strcmp(archive_entry_pathname(entry), tvmrt_object_list[i]) == 0)) {
+
+				entry_size = archive_entry_size(entry);
+				if (entry_size <= 0) {
+					plt_err("Invalid size of %s in archive: %" PRId64,
+						tvmrt_object_list[i], entry_size);
+					ret = -EINVAL;
+					goto error;
+				}
+
 				memcpy(object[i].name, tvmrt_object_list[i], RTE_ML_STR_MAX);
-				object[i].size = archive_entry_size(entry);
+				object[i].size = entry_size;
 				object[i].buffer = rte_malloc(NULL, object[i].size, 0);
 				if (object[i].buffer == NULL) {
 					ret = -ENOMEM;

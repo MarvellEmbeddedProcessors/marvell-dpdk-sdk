@@ -602,8 +602,6 @@ cn10k_ml_layer_load(void *device, uint16_t model_id, const char *layer_name, uin
 	int qp_id;
 	int ret;
 
-	PLT_SET_USED(size);
-
 	cnxk_mldev = (struct cnxk_ml_dev *)device;
 	if (cnxk_mldev == NULL) {
 		plt_err("Invalid device = %p", device);
@@ -690,7 +688,11 @@ cn10k_ml_layer_load(void *device, uint16_t model_id, const char *layer_name, uin
 
 	/* Set DMA base address */
 	base_dma_addr = mz->addr;
-	cn10k_ml_layer_addr_update(layer, buffer, base_dma_addr);
+	ret = cn10k_ml_layer_addr_update(layer, buffer, size, base_dma_addr);
+	if (ret != 0) {
+		plt_memzone_free(mz);
+		return ret;
+	}
 
 	/* Set scratch base address */
 	layer->glow.addr.scratch_base_addr = PLT_PTR_ADD(base_dma_addr, layer_object_size);

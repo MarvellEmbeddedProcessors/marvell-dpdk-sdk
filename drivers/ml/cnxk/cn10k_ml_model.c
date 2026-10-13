@@ -369,8 +369,9 @@ cn10k_ml_model_metadata_update(struct cn10k_ml_model_metadata *metadata)
 	}
 }
 
-void
-cn10k_ml_layer_addr_update(struct cnxk_ml_layer *layer, uint8_t *buffer, uint8_t *base_dma_addr)
+int
+cn10k_ml_layer_addr_update(struct cnxk_ml_layer *layer, uint8_t *buffer, uint64_t size,
+			   uint8_t *base_dma_addr)
 {
 	struct cn10k_ml_model_metadata *metadata;
 	struct cn10k_ml_layer_addr *addr;
@@ -386,27 +387,37 @@ cn10k_ml_layer_addr_update(struct cnxk_ml_layer *layer, uint8_t *buffer, uint8_t
 	/* Init section */
 	dma_addr_load = addr->base_dma_addr_load;
 	fpos = sizeof(struct cn10k_ml_model_metadata);
+	if (fpos > size || metadata->init_model.file_size > size - fpos)
+		return -EINVAL;
 	addr->init_load_addr = dma_addr_load;
 	rte_memcpy(dma_addr_load, PLT_PTR_ADD(buffer, fpos), metadata->init_model.file_size);
 
 	/* Main section */
 	dma_addr_load += metadata->init_model.file_size;
 	fpos += metadata->init_model.file_size;
+	if (fpos > size || metadata->main_model.file_size > size - fpos)
+		return -EINVAL;
 	addr->main_load_addr = dma_addr_load;
 	rte_memcpy(dma_addr_load, PLT_PTR_ADD(buffer, fpos), metadata->main_model.file_size);
 
 	/* Finish section */
 	dma_addr_load += metadata->main_model.file_size;
 	fpos += metadata->main_model.file_size;
+	if (fpos > size || metadata->finish_model.file_size > size - fpos)
+		return -EINVAL;
 	addr->finish_load_addr = dma_addr_load;
 	rte_memcpy(dma_addr_load, PLT_PTR_ADD(buffer, fpos), metadata->finish_model.file_size);
 
 	/* Weights and Bias section */
 	dma_addr_load += metadata->finish_model.file_size;
 	fpos += metadata->finish_model.file_size;
+	if (fpos > size || metadata->weights_bias.file_size > size - fpos)
+		return -EINVAL;
 	addr->wb_base_addr = PLT_PTR_SUB(dma_addr_load, metadata->weights_bias.mem_offset);
 	addr->wb_load_addr = PLT_PTR_ADD(addr->wb_base_addr, metadata->weights_bias.mem_offset);
 	rte_memcpy(addr->wb_load_addr, PLT_PTR_ADD(buffer, fpos), metadata->weights_bias.file_size);
+
+	return 0;
 }
 
 void

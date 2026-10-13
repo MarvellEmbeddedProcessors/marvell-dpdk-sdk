@@ -454,8 +454,8 @@ struct cn10k_ml_model_data {
 
 int cn10k_ml_model_metadata_check(uint8_t *buffer, uint64_t size);
 void cn10k_ml_model_metadata_update(struct cn10k_ml_model_metadata *metadata);
-void cn10k_ml_layer_addr_update(struct cnxk_ml_layer *layer, uint8_t *buffer,
-				uint8_t *base_dma_addr);
+int cn10k_ml_layer_addr_update(struct cnxk_ml_layer *layer, uint8_t *buffer, uint64_t size,
+			       uint8_t *base_dma_addr);
 void cn10k_ml_layer_io_info_set(struct cnxk_ml_io_info *io_info,
 				struct cn10k_ml_model_metadata *metadata);
 struct cnxk_ml_io_info *cn10k_ml_model_io_info_get(struct cnxk_ml_model *model, uint16_t layer_id);
