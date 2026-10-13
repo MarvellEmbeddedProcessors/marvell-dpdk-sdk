@@ -1189,14 +1189,6 @@ ut_setup(int argc, char **argv)
 		}
 	}
 
-	if (testmode == IPSEC_RTE_PMD_CNXK_LA_OUTBOUND_MSNS_TEST && is_plat_cn20k) {
-		ret = ut_cryptodev_setup();
-		if (ret < 0) {
-			app_err("Failed to setup cryptodev, err=%d\n", ret);
-			return ret;
-		}
-	}
-
 	init_lcore();
 
 	RTE_ETH_FOREACH_DEV(portid) {
@@ -1246,6 +1238,14 @@ ut_setup(int argc, char **argv)
 		if (ret != 0) {
 			app_err("rte_eth_promiscuous_enable: err=%s, port=%d\n", rte_strerror(-ret),
 			       portid);
+			return ret;
+		}
+	}
+
+	if (testmode == IPSEC_RTE_PMD_CNXK_LA_OUTBOUND_MSNS_TEST && is_plat_cn20k) {
+		ret = ut_cryptodev_setup();
+		if (ret < 0) {
+			app_err("Failed to setup cryptodev, err=%d\n", ret);
 			return ret;
 		}
 	}
