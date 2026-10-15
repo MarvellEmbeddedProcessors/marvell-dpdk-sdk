@@ -335,6 +335,7 @@ static int
 tvmrt_ml_model_io_set(struct cnxk_ml_io *io, const char *name, json_t *shape, const char *dtype_str,
 		      DLDevice device)
 {
+	uint64_t size = 1;
 	size_t i;
 	int ret;
 
@@ -355,11 +356,26 @@ tvmrt_ml_model_io_set(struct cnxk_ml_io *io, const char *name, json_t *shape, co
 		if (!json_is_integer(dim))
 			return -EINVAL;
 		io->shape_i64[i] = json_integer_value(dim);
+
+		if (io->shape_i64[i] < 0 || io->shape_i64[i] > UINT32_MAX)
+			return -EINVAL;
+		size = PLT_MIN(size * io->shape_i64[i], 1ULL << 32);
 	}
 
 	ret = tvmrt_ml_dtype_parse(dtype_str, &io->datatype);
 	if (ret != 0)
 		return ret;
+
+	if (io->datatype.lanes != 1) {
+		plt_err("Invalid model, non-unit datatype lanes are not supported");
+		return -ENOTSUP;
+	}
+
+	size *= (io->datatype.bits * io->datatype.lanes + 7) / 8;
+	if (size > UINT32_MAX) {
+		plt_err("Invalid model, tensor size exceeds max buffer alloc size");
+		return -EINVAL;
+	}
 
 	io->model_datatype = io->datatype;
 	io->scale = 1.0f;
@@ -724,18 +740,24 @@ tvmrt_ml_io_type_map(DLDataType dltype)
 	return RTE_ML_IO_TYPE_UNKNOWN;
 }
 
-void
+int
 tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model)
 {
+	uint64_t total_input_sz_d;
+	uint64_t total_input_sz_q;
+	uint64_t total_output_sz_d;
+	uint64_t total_output_sz_q;
 	int32_t i;
 	uint32_t j;
 
-	if (model->subtype == ML_CNXK_MODEL_SUBTYPE_TVM_MRVL)
-		goto tvm_mrvl_model;
+	if (model->subtype == ML_CNXK_MODEL_SUBTYPE_TVM_MRVL) {
+		cn10k_ml_layer_io_info_set(&model->tvmrt.info, &model->layer[0].glow.metadata);
+		return 0;
+	}
 
 	/* Inputs, set for layer_id = 0 */
-	model->tvmrt.info.total_input_sz_d = 0;
-	model->tvmrt.info.total_input_sz_q = 0;
+	total_input_sz_d = 0;
+	total_input_sz_q = 0;
 	for (i = 0; i < model->tvmrt.info.nb_inputs; i++) {
 		model->tvmrt.info.input[i].dtype =
 			tvmrt_ml_io_type_map(model->tvmrt.info.input[i].datatype);
@@ -757,8 +779,14 @@ tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model)
 			model->tvmrt.info.input[i].nb_elements *
 			rte_ml_io_type_size_get(model->tvmrt.info.input[i].qtype);
 
-		model->tvmrt.info.total_input_sz_d += model->tvmrt.info.input[i].sz_d;
-		model->tvmrt.info.total_input_sz_q += model->tvmrt.info.input[i].sz_q;
+		total_input_sz_d += model->tvmrt.info.input[i].sz_d;
+		total_input_sz_q += model->tvmrt.info.input[i].sz_q;
+
+		if (total_input_sz_d > UINT32_MAX ||
+		    total_input_sz_q > UINT32_MAX - ML_CN10K_ALIGN_SIZE) {
+			plt_err("Invalid model, input size exceeds max buffer alloc size");
+			return -EINVAL;
+		}
 
 		model->tvmrt.input_tensor[i].device = model->tvmrt.info.input[i].device;
 		model->tvmrt.input_tensor[i].ndim = model->tvmrt.info.input[i].nb_dims;
@@ -770,10 +798,12 @@ tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model)
 		plt_ml_dbg("model_id = %u, input[%u] - sz_d = %u sz_q = %u", model->model_id, i,
 			   model->tvmrt.info.input[i].sz_d, model->tvmrt.info.input[i].sz_q);
 	}
+	model->tvmrt.info.total_input_sz_d = PLT_U32_CAST(total_input_sz_d);
+	model->tvmrt.info.total_input_sz_q = PLT_U32_CAST(total_input_sz_q);
 
 	/* Outputs, set for nb_layers - 1 */
-	model->tvmrt.info.total_output_sz_d = 0;
-	model->tvmrt.info.total_output_sz_q = 0;
+	total_output_sz_d = 0;
+	total_output_sz_q = 0;
 	for (i = 0; i < model->tvmrt.info.nb_outputs; i++) {
 		model->tvmrt.info.output[i].dtype =
 			tvmrt_ml_io_type_map(model->tvmrt.info.output[i].datatype);
@@ -795,8 +825,14 @@ tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model)
 			model->tvmrt.info.output[i].nb_elements *
 			rte_ml_io_type_size_get(model->tvmrt.info.output[i].qtype);
 
-		model->tvmrt.info.total_output_sz_d += model->tvmrt.info.output[i].sz_d;
-		model->tvmrt.info.total_output_sz_q += model->tvmrt.info.output[i].sz_q;
+		total_output_sz_d += model->tvmrt.info.output[i].sz_d;
+		total_output_sz_q += model->tvmrt.info.output[i].sz_q;
+
+		if (total_output_sz_d > UINT32_MAX ||
+		    total_output_sz_q > UINT32_MAX - ML_CN10K_ALIGN_SIZE) {
+			plt_err("Invalid model, output size exceeds max buffer alloc size");
+			return -EINVAL;
+		}
 
 		model->tvmrt.output_tensor[i].device = model->tvmrt.info.output[i].device;
 		model->tvmrt.output_tensor[i].ndim = model->tvmrt.info.output[i].nb_dims;
@@ -808,11 +844,10 @@ tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model)
 		plt_ml_dbg("model_id = %u, output[%u] - sz_d = %u sz_q = %u", model->model_id, i,
 			   model->tvmrt.info.output[i].sz_d, model->tvmrt.info.output[i].sz_q);
 	}
+	model->tvmrt.info.total_output_sz_d = PLT_U32_CAST(total_output_sz_d);
+	model->tvmrt.info.total_output_sz_q = PLT_U32_CAST(total_output_sz_q);
 
-	return;
-
-tvm_mrvl_model:
-	cn10k_ml_layer_io_info_set(&model->tvmrt.info, &model->layer[0].glow.metadata);
+	return 0;
 }
 
 struct cnxk_ml_io_info *

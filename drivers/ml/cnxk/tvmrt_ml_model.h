@@ -144,7 +144,7 @@ int tvmrt_ml_model_blob_parse(struct rte_ml_model_params *params,
 			      struct tvmrt_ml_model_object *object);
 int tvmrt_ml_model_get_layer_id(struct cnxk_ml_model *model, const char *layer_name,
 				uint16_t *layer_id);
-void tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model);
+int tvmrt_ml_model_io_info_set(struct cnxk_ml_model *model);
 struct cnxk_ml_io_info *tvmrt_ml_model_io_info_get(struct cnxk_ml_model *model, uint16_t layer_id);
 void tvmrt_ml_model_info_set(struct cnxk_ml_dev *cnxk_mldev, struct cnxk_ml_model *model);
 void tvmrt_ml_layer_print(struct cnxk_ml_dev *cnxk_mldev, struct cnxk_ml_layer *layer, FILE *fp);

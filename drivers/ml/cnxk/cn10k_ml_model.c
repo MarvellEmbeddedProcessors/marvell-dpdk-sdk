@@ -47,12 +47,17 @@ cn10k_ml_io_type_map(uint8_t type)
 int
 cn10k_ml_model_metadata_check(uint8_t *buffer, uint64_t size)
 {
+	const struct cn10k_ml_model_metadata_output_section *out;
+	const struct cn10k_ml_model_metadata_input_section *in;
 	struct cn10k_ml_model_metadata *metadata;
+	uint64_t model_payload_size;
+	uint64_t model_finish_offset;
+	uint64_t model_wb_offset;
+	uint64_t in_sz = 0;
+	uint64_t out_sz = 0;
+	uint64_t sz;
 	uint32_t payload_crc32c;
 	uint32_t header_crc32c;
-	uint64_t model_finish_offset;
-	uint64_t model_payload_size;
-	uint64_t model_wb_offset;
 	uint32_t version;
 	uint8_t i;
 	uint8_t j;
@@ -303,6 +308,38 @@ cn10k_ml_model_metadata_check(uint8_t *buffer, uint64_t size)
 				return -ENOTSUP;
 			}
 		}
+	}
+
+	/* Input and output sizes are kept in 32 bits, with room for the buffer alignment */
+	for (i = 0; i < metadata->model.num_input; i++) {
+		if (i < MRVL_ML_NUM_INPUT_OUTPUT_1)
+			in = &metadata->input1[i];
+		else
+			in = &metadata->input2[i - MRVL_ML_NUM_INPUT_OUTPUT_1];
+
+		sz = PLT_MAX(rte_ml_io_type_size_get(cn10k_ml_io_type_map(in->input_type)),
+			     rte_ml_io_type_size_get(cn10k_ml_io_type_map(in->model_input_type)));
+		sz = PLT_MIN(sz * (in->shape.w ? in->shape.w : 1), 1ULL << 32);
+		sz = PLT_MIN(sz * (in->shape.x ? in->shape.x : 1), 1ULL << 32);
+		sz = PLT_MIN(sz * (in->shape.y ? in->shape.y : 1), 1ULL << 32);
+		sz = PLT_MIN(sz * (in->shape.z ? in->shape.z : 1), 1ULL << 32);
+		in_sz += sz;
+	}
+
+	for (i = 0; i < metadata->model.num_output; i++) {
+		if (i < MRVL_ML_NUM_INPUT_OUTPUT_1)
+			out = &metadata->output1[i];
+		else
+			out = &metadata->output2[i - MRVL_ML_NUM_INPUT_OUTPUT_1];
+
+		sz = PLT_MAX(rte_ml_io_type_size_get(cn10k_ml_io_type_map(out->output_type)),
+			     rte_ml_io_type_size_get(cn10k_ml_io_type_map(out->model_output_type)));
+		out_sz += sz * out->size;
+	}
+
+	if (in_sz > UINT32_MAX - ML_CN10K_ALIGN_SIZE || out_sz > UINT32_MAX - ML_CN10K_ALIGN_SIZE) {
+		plt_err("Invalid metadata, input or output size exceeds max buffer alloc size");
+		return -EINVAL;
 	}
 
 	return 0;

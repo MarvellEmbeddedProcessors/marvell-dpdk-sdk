@@ -393,7 +393,9 @@ tvmrt_ml_model_load(struct cnxk_ml_dev *cnxk_mldev, struct rte_ml_model_params *
 		goto error;
 
 	/* Update model I/O data */
-	tvmrt_ml_model_io_info_set(model);
+	ret = tvmrt_ml_model_io_info_set(model);
+	if (ret != 0)
+		goto error;
 
 	/* Set model info */
 	tvmrt_ml_model_info_set(cnxk_mldev, model);
