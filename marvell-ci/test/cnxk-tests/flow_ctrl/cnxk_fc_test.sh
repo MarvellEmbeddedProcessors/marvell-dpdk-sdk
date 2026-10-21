@@ -67,6 +67,18 @@ function release_vf_interface()
 	$VFIO_DEVBIND -b $NICVF $TESTPMD_VF_PORT
 }
 
+# Kernel VF must be unbound while the PF application is still running, the
+# PF owns the PF-VF mailbox memory (required in CN20K, works for CN10K as well).
+function unbind_vf_interface()
+{
+	local drv
+
+	drv=$(basename "$(readlink /sys/bus/pci/devices/$TESTPMD_VF_PORT/driver)")
+	if [[ $drv == *nicvf ]]; then
+		$VFIO_DEVBIND -u $TESTPMD_VF_PORT
+	fi
+}
+
 function verify_fc_state()
 {
 	local debug_dir
@@ -222,6 +234,7 @@ function sig_handler()
 		echo "$1 Handler"
 	fi
 
+	unbind_vf_interface
 	testpmd_cleanup $PRFX
 	exit $status
 }
@@ -253,14 +266,15 @@ configure_pfc
 
 stop_testpmd
 
-release_vf_interface
-
 echo "Starting FC and PFC Test for PF DPDK and VF with kernel"
 
 echo "Testpmd running with $TESTPMD_PORT, Coremask=$TESTPMD_COREMASK"
 testpmd_launch $PRFX \
 	"-c $TESTPMD_COREMASK -a $TESTPMD_PORT,flow_max_priority=8" \
 	"--no-flush-rx --rxq=8 --txq=8 --nb-cores=$CORES"
+
+# Bind the kernel VF only once the PF application is up
+release_vf_interface
 
 # Part - 1: Validate priority flow control (802.3x)
 # Test case - 1: Validate flow control default configuration. Must be enable
@@ -303,6 +317,7 @@ while [[ $cq -ne 8 ]]; do
 	cq=`expr $cq + 1`
 done
 
+unbind_vf_interface
 testpmd_quit $PRFX
 sleep 1
 testpmd_cleanup $PRFX
