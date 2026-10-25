@@ -216,7 +216,7 @@ function run_ipsec_secgw_cn9k()
 	run_test '$DPDK_TEST_BIN -c $IPSEC_COREMASK -a $CDEV_VF -a $EVENT_VF -a $LIF2,ipsec_in_max_spi=128 -a $LIF4,ipsec_in_max_spi=128 -- -P -p 0x3 -u 0x1 -f ./ep1_inline_test.cfg --transfer-mode event --event-schedule-type parallel' 2
 }
 
-function run_ipsec_secgw_cn10k()
+function run_ipsec_secgw_inline()
 {
 	# DPDK IPSEC-SECGW App - lookaside none mode
 	X=101
@@ -347,9 +347,9 @@ function cleanup_interfaces()
 function main()
 {
 	setup_interfaces
-	if [[ $IS_CN10K -ne 0 ]]
+	if [[ $IS_CN10K -ne 0 ]] || [[ $IS_CN20K -ne 0 ]]
 	then
-		run_ipsec_secgw_cn10k
+		run_ipsec_secgw_inline
 	else
 		run_ipsec_secgw_cn9k
 	fi
@@ -392,6 +392,8 @@ LIF4=0002:01:01.0
 
 ! $(cat /proc/device-tree/compatible | grep -q "cn10k")
 IS_CN10K=$?
+! $(cat /proc/device-tree/compatible | grep -q "cn20k")
+IS_CN20K=$?
 ! $(cat /proc/device-tree/soc@0/runplatform | grep -q "ASIM_PLATFORM")
 IS_ASIM=$?
 

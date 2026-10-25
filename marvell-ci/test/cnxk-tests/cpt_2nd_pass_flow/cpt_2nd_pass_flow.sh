@@ -185,7 +185,7 @@ function run_test()
 	rm -rf $APP_LOG
 }
 
-function run_ipsec_secgw_cn10k()
+function run_ipsec_secgw_inline()
 {
 	# DPDK IPSEC-SECGW App - inline protocol event mode
 	X=101
@@ -302,7 +302,7 @@ function cleanup_interfaces()
 function main()
 {
 	setup_interfaces
-	run_ipsec_secgw_cn10k
+	run_ipsec_secgw_inline
 }
 
 trap "sig_handler ERR" ERR
@@ -340,8 +340,6 @@ LIF2=0002:01:00.6
 LIF3=0002:01:00.7
 LIF4=0002:01:01.0
 
-! $(cat /proc/device-tree/compatible | grep -q "cn10k")
-IS_CN10K=$?
 ! $(cat /proc/device-tree/soc@0/runplatform | grep -q "ASIM_PLATFORM")
 IS_ASIM=$?
 
