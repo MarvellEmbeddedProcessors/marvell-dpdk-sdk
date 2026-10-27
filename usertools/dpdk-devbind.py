@@ -39,7 +39,7 @@ cavium_zip = {'Class': '12', 'Vendor': '177d', 'Device': 'a037',
 avp_vnic = {'Class': '05', 'Vendor': '1af4', 'Device': '1110',
             'SVendor': None, 'SDevice': None}
 
-cnxk_bphy = {'Class': '08', 'Vendor': '177d', 'Device': 'a089',
+cnxk_bphy = {'Class': '08', 'Vendor': '177d', 'Device': 'a089,a0e4,a0e5',
              'SVendor': None, 'SDevice': None}
 cnxk_bphy_cgx = {'Class': '08', 'Vendor': '177d', 'Device': 'a059,a060',
                  'SVendor': None, 'SDevice': None}
