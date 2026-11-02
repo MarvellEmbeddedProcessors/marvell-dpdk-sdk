@@ -301,7 +301,12 @@ otx_ep_set_rearm_data(struct otx_ep_device *otx_ep)
 	RTE_BUILD_BUG_ON(offsetof(struct rte_mbuf, port) - offsetof(struct rte_mbuf, data_off) !=
 			 6);
 	mb_def.nb_segs = 1;
-	mb_def.data_off = RTE_PKTMBUF_HEADROOM + OTX_EP_INFO_SIZE;
+	mb_def.data_off = RTE_PKTMBUF_HEADROOM;
+	/* CN9X & CN10K get the size info at the start data buffer,
+	 * CN20K gets the size info in a separate desc ring.
+	 */
+	if (otx_ep->chip_gen != OTX_EP_CN20XX)
+		mb_def.data_off += OTX_EP_INFO_SIZE;
 	mb_def.port = port_id;
 	rte_mbuf_refcnt_set(&mb_def, 1);
 

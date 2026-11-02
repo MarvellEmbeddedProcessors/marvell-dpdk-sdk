@@ -172,4 +172,7 @@ cn20k_ep_vf_setup_device(struct otx_ep_device *sdpvf);
 #define CN20K_VF_NON_IOQ_INTR_MBOX  0     /* Vector 0: Mailbox (control path) */
 /* Vectors 1-15: Reserved for other non-IOQ interrupts (errors, etc.) */
 
+/* CN20K can support PCIe speeds of >GEN5, use higher WMARK to avoid running into drop state */
+#define CN20K_OQ_WMARK_MIN (512)
+
 #endif /*_CN20K_EP_VF_H_ */
