@@ -56,6 +56,46 @@ MBUF COUNT:
 ==========
 When "--nb-mbufs" argument is given, packet pool will be created for specified count.
 
+Poll mode, multi NIX port (--map, --fc-off):
+================================================
+Inline IPsec poll testmodes (for example --testmode 4 inbound+outbound perf) can
+drive more than one NIX ethdev. Flow rules from --config (e.g. multi_port_inb.conf)
+apply per port; SAs use a per-port SPI base.
+
+--portmask selects which ethdev ports take part in the test (bit set = use port).
+net_pcap vdev ports are excluded from the NIX port list used for --map checks.
+
+Without --map, poll workers run only on the first NIX port in --portmask order
+(one Rx/Tx queue per enabled worker lcore on that port). For traffic on two
+ports in poll mode you must pass --map.
+
+--map "(port,queue,lcore),(...)"  (poll mode only; syntax like ipsec-secgw --config)
+  Each tuple binds one worker lcore to one port and one queue. Every NIX port
+  that appears in --portmask must have at least one tuple. Use contiguous queue
+  ids per port (0, 1, ...). Do not map the EAL main lcore.
+
+--fc-off
+  Before rte_eth_dev_start(), sets Rx/Tx flow control to RTE_ETH_FC_NONE on NIX
+  ports (disables pause frames). Optional for poll or event perf when pause
+  interferes with line-rate measurement.
+
+Example: two ports, one queue each (testmode 4, two worker lcores on 14 and 15):
+
+./cnxk_ipsec_msns -c 0xE000 -a 0002:02:00.0 -a 0002:03:00.0 -a 0002:1d:00.0 -- \
+	--testmode 4 --num-sas 1 --esn --ipsec-stats-en \
+	--config multi_port_inb.conf --portmask 0x3 --fc-off \
+	--map "(0,0,14),(1,0,15)"
+
+Example: two ports, two queues each (four worker lcores 14-17; use -c 0x3E000):
+
+./cnxk_ipsec_msns -c 0x3E000 -a 0002:02:00.0 -a 0002:03:00.0 -a 0002:1d:00.0 -- \
+	--testmode 4 --num-sas 1 --esn --ipsec-stats-en \
+	--config multi_port_inb.conf --portmask 0x3 --fc-off \
+	--map "(0,0,14),(0,1,15),(1,0,16),(1,1,17)"
+
+Adjust eth port numbers (0, 1) if probe order differs; keep lcore ids within
+the EAL coremask and off the main lcore.
+
 cnxk_ipsec_msns_api:
 ====================
 Companion application to exercise RTE PMD CNXK IPsec APIs via --testmode.

@@ -243,7 +243,6 @@ parse_flow_tokens(char **tokens, uint32_t n_tokens,
 		status->status = -1;
 		return;
 	}
-	printf("\n");
 
 	nb_flow_rule++;
 }

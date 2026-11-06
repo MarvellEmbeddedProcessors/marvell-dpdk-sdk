@@ -2,9 +2,11 @@
  * Copyright(C) 2022 Marvell.
  */
 
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <pthread.h>
 
@@ -13,6 +15,7 @@
 #include <rte_byteorder.h>
 #include <rte_cycles.h>
 #include <rte_ethdev.h>
+#include <rte_string_fns.h>
 #include <rte_hexdump.h>
 #include <rte_ip4.h>
 #include <rte_ipsec.h>
@@ -122,6 +125,7 @@ struct lcore_cfg {
 	int event_port_id;
 	int eventq_id;
 	uint16_t queueid;
+	uint8_t poll_worker;
 
 	/* Stats */
 	uint64_t rx_pkts;
@@ -181,8 +185,16 @@ struct ethaddr_info ethaddr_tbl[RTE_MAX_ETHPORTS] = {
 
 struct ipsec_sa_info inb_sas[MAX_SA_SIZE + 1];
 struct ipsec_sa_info outb_sas[MAX_SA_SIZE + 1];
+static uint64_t last_sa_inb_pkts[MAX_SA_SIZE + 1];
+static uint64_t last_sa_outb_pkts[MAX_SA_SIZE + 1];
 static struct sa_index_map bmap[RTE_MAX_ETHPORTS][2];
 static rte_spinlock_t exp_ses_dest_lock = RTE_SPINLOCK_INITIALIZER;
+
+/** Test ethdev ports in mask order (excludes pcap); length nb_nix_ports */
+static uint16_t test_port_ids[RTE_MAX_ETHPORTS] = {0};
+static uint16_t nb_nix_ports;
+/** SPI base for each ethdev port id (indexed by portid) */
+static uint32_t port_spi_base[RTE_MAX_ETHPORTS];
 
 static uint32_t ethdev_port_mask = RTE_PORT_ALL;
 static volatile bool force_quit;
@@ -192,7 +204,9 @@ static bool loopback;
 static bool rx_only;
 static bool event_en;
 static bool poll_mode;
+
 static bool pfc;
+static bool fc_off;
 static int eventdev_id;
 static int rx_adapter_id;
 static int tx_adapter_id;
@@ -211,10 +225,205 @@ static bool plain_reass_ena;
 static uint32_t reass_timeout_ms = 10; /* Default 10 milli seconds */
 static struct ipsec_session_data *sess_conf = &conf_aes_128_gcm;
 
+#define MAX_POLL_MAP_ENTRIES	256
+
+struct poll_lcore_map {
+	uint16_t port_id;
+	uint16_t queue_id;
+	uint32_t lcore_id;
+};
+
+static struct poll_lcore_map poll_map[MAX_POLL_MAP_ENTRIES];
+static uint16_t nb_poll_map;
+
+static bool
+poll_map_enabled(void)
+{
+	return nb_poll_map > 0;
+}
+
+static uint16_t
+poll_map_port_nb_queues(uint16_t port_id)
+{
+	uint16_t max_q = 0;
+	uint16_t i;
+
+	for (i = 0; i < nb_poll_map; i++) {
+		if (poll_map[i].port_id == port_id)
+			max_q = RTE_MAX(max_q, poll_map[i].queue_id);
+	}
+	return max_q + 1;
+}
+
+static int
+parse_poll_map(const char *arg)
+{
+	const char *p0 = arg, *p;
+	enum poll_map_field {
+		FLD_PORT = 0,
+		FLD_QUEUE,
+		FLD_LCORE,
+		_NUM_FLD
+	};
+	unsigned long int_fld[_NUM_FLD];
+	char *str_fld[_NUM_FLD];
+	uint32_t max_fld[_NUM_FLD] = {
+		RTE_MAX_ETHPORTS,
+		RTE_MAX_QUEUES_PER_PORT,
+		RTE_MAX_LCORE
+	};
+	char s[256], *end;
+	uint32_t size;
+	int32_t i;
+
+	nb_poll_map = 0;
+
+	while ((p = strchr(p0, '(')) != NULL) {
+		++p;
+		p0 = strchr(p, ')');
+		if (p0 == NULL)
+			return -EINVAL;
+
+		size = p0 - p;
+		if (size >= sizeof(s))
+			return -EINVAL;
+
+		snprintf(s, sizeof(s), "%.*s", size, p);
+		if (rte_strsplit(s, sizeof(s), str_fld, _NUM_FLD, ',') != _NUM_FLD)
+			return -EINVAL;
+
+		for (i = 0; i < _NUM_FLD; i++) {
+			errno = 0;
+			int_fld[i] = strtoul(str_fld[i], &end, 0);
+			if (errno != 0 || end == str_fld[i] || int_fld[i] > max_fld[i])
+				return -EINVAL;
+		}
+
+		if (nb_poll_map >= MAX_POLL_MAP_ENTRIES)
+			return -EINVAL;
+
+		poll_map[nb_poll_map].port_id = (uint16_t)int_fld[FLD_PORT];
+		poll_map[nb_poll_map].queue_id = (uint16_t)int_fld[FLD_QUEUE];
+		poll_map[nb_poll_map].lcore_id = (uint32_t)int_fld[FLD_LCORE];
+		nb_poll_map++;
+	}
+
+	if (nb_poll_map == 0)
+		return -EINVAL;
+
+	return 0;
+}
+
+static bool eth_port_in_test_mask(uint16_t portid);
+
+static int
+check_poll_map(void)
+{
+	unsigned int i, j, p;
+	uint32_t lcore;
+
+	for (i = 0; i < nb_poll_map; i++) {
+		lcore = poll_map[i].lcore_id;
+
+		if (lcore == rte_get_main_lcore()) {
+			printf("--map: lcore %u is the main core\n", lcore);
+			return -EINVAL;
+		}
+		if (!rte_lcore_is_enabled(lcore)) {
+			printf("--map: lcore %u is not enabled in coremask\n", lcore);
+			return -EINVAL;
+		}
+		if ((ethdev_port_mask & RTE_BIT64(poll_map[i].port_id)) == 0) {
+			printf("--map: port %u is not in --portmask\n",
+			       poll_map[i].port_id);
+			return -EINVAL;
+		}
+		if (!rte_eth_dev_is_valid_port(poll_map[i].port_id)) {
+			printf("--map: port %u is not present\n", poll_map[i].port_id);
+			return -EINVAL;
+		}
+		if (!eth_port_in_test_mask(poll_map[i].port_id)) {
+			printf("--map: port %u is not a test NIX port (pcap excluded)\n",
+			       poll_map[i].port_id);
+			return -EINVAL;
+		}
+
+		for (j = i + 1; j < nb_poll_map; j++) {
+			if (poll_map[j].lcore_id == lcore) {
+				printf("--map: duplicate lcore %u\n", lcore);
+				return -EINVAL;
+			}
+			if (poll_map[j].port_id == poll_map[i].port_id &&
+			    poll_map[j].queue_id == poll_map[i].queue_id) {
+				printf("--map: duplicate port %u queue %u\n",
+				       poll_map[i].port_id, poll_map[i].queue_id);
+				return -EINVAL;
+			}
+		}
+	}
+
+	for (p = 0; p < nb_nix_ports; p++) {
+		uint16_t     port_id = test_port_ids[p];
+		bool         found = false;
+
+		for (j = 0; j < nb_poll_map; j++) {
+			if (poll_map[j].port_id == port_id) {
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			printf("--map: missing mapping for test port %u\n", port_id);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
+static __rte_always_inline int
+poll_map_lcore_skip(struct lcore_cfg *lconf)
+{
+	if (poll_map_enabled() && !lconf->poll_worker)
+		return 1;
+	return 0;
+}
+
 TAILQ_HEAD(outb_sa_expiry_q, outb_sa_exp_info);
 struct outb_sa_expiry_q sa_exp_q;
 pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+
+static bool
+eth_port_in_test_mask(uint16_t portid)
+{
+	unsigned int p;
+
+	for (p = 0; p < nb_nix_ports; p++) {
+		if (test_port_ids[p] == portid)
+			return true;
+	}
+	return false;
+}
+
+/** Inline IPsec test modes that use per-lcore Rx/Tx queues on the primary test port. */
+static __rte_always_inline bool
+test_inline_ipsec_capable(enum test_mode tm)
+{
+	switch (tm) {
+	case POLL_IPSEC_INB_OUTB_PERF:
+	case POLL_IPSEC_INB_PERF:
+	case POLL_IPSEC_OUTB_PERF:
+	case EVENT_IPSEC_INB_PERF:
+	case EVENT_IPSEC_OUTB_PERF:
+	case EVENT_IPSEC_INB_OUTB_PERF:
+	case POLL_REASSEMBLY_INB_PERF:
+	case EVENT_REASSEMBLY_INB_PERF:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static void
 signal_handler(int signum)
@@ -983,8 +1192,8 @@ init_lcore(void)
 				if (ev_port_id >= nb_event_ports)
 					continue;
 				lcore_cfg[lcore_id].event_port_id = ev_port_id++;
-			} else {
-				lcore_cfg[lcore_id].portid = 0;
+			} else if (!poll_map_enabled()) {
+				lcore_cfg[lcore_id].portid = test_port_ids[0];
 			}
 		}
 	}
@@ -993,17 +1202,21 @@ init_lcore(void)
 static int
 init_sess_mempool(void)
 {
+	uint16_t nb_sess = RTE_MAX(num_sas * 2 * RTE_MAX(nb_nix_ports, 1U), 2048ul);
 	struct rte_security_ctx *sec_ctx;
-	uint16_t nb_sess = RTE_MAX(num_sas * 2, 2048ul);
+	unsigned int p;
 	uint32_t sess_sz;
 	int socketid = 0;
 	char s[64];
 
-	sec_ctx = rte_eth_dev_get_sec_ctx(0);
-	if (sec_ctx == NULL)
-		return -ENOENT;
+	sess_sz = 0;
+	for (p = 0; p < RTE_MAX(nb_nix_ports, 1U); p++) {
+		sec_ctx = rte_eth_dev_get_sec_ctx(test_port_ids[p]);
+		if (sec_ctx == NULL)
+			return -ENOENT;
+		sess_sz = RTE_MAX(sess_sz, rte_security_session_get_size(sec_ctx));
+	}
 
-	sess_sz = rte_security_session_get_size(sec_ctx);
 	if (sess_pool == NULL) {
 		snprintf(s, sizeof(s), "sess_pool_%d", socketid);
 		sess_pool = rte_mempool_create(s, nb_sess, sess_sz, MEMPOOL_CACHE_SIZE, 0,
@@ -1190,6 +1403,12 @@ destroy_default_flow(uint16_t port_id)
 	}
 }
 
+static bool nix_eth_started;
+static bool ut_port_start_done;
+
+static int msns_eth_flow_ctrl_disable(uint16_t portid);
+static int pcap_fetch(void);
+
 static int
 ut_eventdev_stop(void)
 {
@@ -1210,6 +1429,127 @@ ut_eventdev_start(void)
 	rc |= rte_event_eth_tx_adapter_start(tx_adapter_id);
 	rc = rte_event_dev_start(eventdev_id);
 	return rc;
+}
+
+static int
+ut_ethdev_start(void)
+{
+	int portid;
+	int ret = 0;
+
+	if (nix_eth_started)
+		return 0;
+
+	RTE_ETH_FOREACH_DEV(portid) {
+		if ((ethdev_port_mask & RTE_BIT64(portid)) == 0)
+			continue;
+
+		/* pcap port is already configured and started in port_init() */
+		if (portid == pcap_portid)
+			continue;
+
+		if (fc_off && !pfc) {
+			ret = msns_eth_flow_ctrl_disable(portid);
+			if (ret)
+				return ret;
+		}
+
+		/* Enable PFC if requested */
+		if (pfc) {
+			struct rte_eth_pfc_queue_conf pfc_conf;
+			struct rte_eth_fc_conf fc_conf;
+
+			/* Disable flow control */
+			memset(&fc_conf, 0, sizeof(fc_conf));
+			fc_conf.mode = RTE_ETH_FC_NONE;
+			ret = rte_eth_dev_flow_ctrl_set(portid, &fc_conf);
+			if (ret) {
+				printf("Failed to disable flow control on port=%u, ret=%d\n",
+				       portid, ret);
+				return ret;
+			}
+
+			/* Enable PFC */
+			memset(&pfc_conf, 0, sizeof(pfc_conf));
+			pfc_conf.mode = RTE_ETH_FC_FULL;
+			pfc_conf.rx_pause.tx_qid = 0;
+			pfc_conf.rx_pause.tc = (portid + 3) % 8;
+			pfc_conf.tx_pause.rx_qid = 0;
+			pfc_conf.tx_pause.tc = (portid + 3) % 8;
+			ret = rte_eth_dev_priority_flow_ctrl_queue_configure(portid, &pfc_conf);
+			if (ret) {
+				printf("Failed to enable PFC %u on port=%u, ret=%d\n",
+				       pfc_conf.rx_pause.tc, portid, ret);
+				return ret;
+			}
+
+			printf("Enabled PFC class %u on port %d RX/TX\n", pfc_conf.rx_pause.tc,
+			       portid);
+		}
+
+		if (testmode == POLL_REASSEMBLY_INB_PERF ||
+		    testmode == EVENT_REASSEMBLY_INB_PERF) {
+			struct rte_eth_ip_reassembly_params reass_capa = {0};
+
+			ret = rte_eth_ip_reassembly_capability_get(portid, &reass_capa);
+			if (ret < 0) {
+				printf("rte_eth_ip_reassembly_capability_get: err=%d, port=%d\n",
+				       ret, portid);
+				return ret;
+			}
+			if (reass_timeout_ms > reass_capa.timeout_ms) {
+				printf("Reassembly timeout %u ms exceeds capability %u ms\n",
+				       reass_timeout_ms, reass_capa.timeout_ms);
+				return -EINVAL;
+			}
+			reass_capa.timeout_ms = reass_timeout_ms;
+			rte_eth_ip_reassembly_conf_set(portid, &reass_capa);
+		}
+
+		ret = rte_eth_dev_start(portid);
+		if (ret < 0) {
+			printf("rte_eth_dev_start: err=%d, port=%d\n", ret, portid);
+			return ret;
+		}
+		ret = rte_eth_promiscuous_enable(portid);
+		if (ret != 0) {
+			printf("rte_eth_promiscuous_enable: err=%s, port=%d\n",
+			       rte_strerror(-ret), portid);
+			return ret;
+		}
+	}
+
+	nix_eth_started = true;
+	return 0;
+}
+
+static int
+ut_dev_start(void)
+{
+	int ret;
+
+	if (event_en) {
+		ret = ut_eventdev_start();
+		if (ret)
+			return ret;
+	}
+
+	ret = ut_ethdev_start();
+	if (ret)
+		return ret;
+
+	if (!ut_port_start_done) {
+		check_all_ports_link_status(pcap_portid == -1 ? ethdev_port_mask :
+					    ethdev_port_mask & ~RTE_BIT64(pcap_portid));
+		flow_init();
+
+		if (pcap_portid != -1)
+			pcap_fetch();
+
+		ut_port_start_done = true;
+	}
+
+	return 0;
 }
 
 static int
@@ -1500,6 +1840,7 @@ print_usage(const char *name)
 		"\t\t\t8: POLL_REASSEMBLY_INB_PERF\n"
 		"\t\t\t9: EVENT_REASSEMBLY_INB_PERF\n"
 		"\t[--timeout <sec>]     Timeout in seconds for stats print\n"
+		"\t[--fc-off]            Disable Rx/Tx pause on NIX ports\n"
 		"\t[--pfc]               Enable PFC with EVENT_IPSEC_INB_MSNS_PERF\n"
 		"\t[--portmask]	          Port mask to enable\n"
 		"\t[--nb-mbufs <count >]  MBUFs per packet pool\n"
@@ -1519,6 +1860,8 @@ print_usage(const char *name)
 		"\t[--lpbk]               Enable loopback mode\n"
 		"\t[--rx-only]            inbound-only perf: free pkts in software\n"
 		"\t[--config <file>]      Configuration file for flow rules\n"
+		"\t[--map \"(port,q,lcore),...\"]  Poll mode: explicit port/queue/lcore map "
+		"(ipsec-secgw --config style)\n"
 		"\t[--reass-timeout <ms>] Reassembly timeout in milliseconds\n"
 		"\t[--algo <aes_128_gcm|aes_256_gcm>] Cipher algorithm to use\n",
 		name);
@@ -1546,6 +1889,13 @@ parse_args(int argc, char **argv)
 
 			argc -= 2;
 			argv += 2;
+			continue;
+		}
+
+		if (!strcmp(argv[0], "--fc-off")) {
+			fc_off = true;
+			argc--;
+			argv++;
 			continue;
 		}
 
@@ -1707,6 +2057,18 @@ parse_args(int argc, char **argv)
 			continue;
 		}
 
+		if (!strcmp(argv[0], "--map") && (argc > 1)) {
+			if (parse_poll_map(argv[1]) != 0) {
+				printf("Invalid --map argument (expected "
+				       "\"(port,queue,lcore),(port,queue,lcore),...\")\n");
+				print_usage(name);
+				return -1;
+			}
+			argc -= 2;
+			argv += 2;
+			continue;
+		}
+
 		if (!strcmp(argv[0], "--reass-timeout") && (argc > 1)) {
 			reass_timeout_ms = strtoul(argv[1], NULL, 0);
 			argc -= 2;
@@ -1719,6 +2081,24 @@ parse_args(int argc, char **argv)
 		return -1;
 	}
 
+	return 0;
+}
+
+/* Disable Rx/Tx pause (RTE_ETH_FC_NONE) on NIX ports before rte_eth_dev_start(). */
+static int
+msns_eth_flow_ctrl_disable(uint16_t portid)
+{
+	struct rte_eth_fc_conf fc_conf = {0};
+	int                    ret;
+
+	fc_conf.mode = RTE_ETH_FC_NONE;
+	ret = rte_eth_dev_flow_ctrl_set(portid, &fc_conf);
+	if (ret != 0) {
+		printf("Failed to disable flow control on port=%u, ret=%d\n", portid, ret);
+		return ret;
+	}
+
+	printf("Disabled Rx/Tx flow control on port %u\n", portid);
 	return 0;
 }
 
@@ -1817,39 +2197,98 @@ port_init(uint16_t portid, uint32_t nb_mbufs, uint16_t nb_rx_queue, uint16_t nb_
 		return 0;
 	}
 
-	queueid = 0;
-	for (lcore_id = 0; lcore_id < RTE_MAX_LCORE; lcore_id++) {
+	/* --map: explicit (port, queue, lcore); no map => one worker queue per lcore on port 0 */
+	if (poll_map_enabled() && portid != pcap_portid && eth_port_in_test_mask(portid)) {
+		uint8_t      queue_done[RTE_MAX_QUEUES_PER_PORT];
+		unsigned int i;
 
-		if (rte_lcore_is_enabled(lcore_id) == 0)
-			continue;
+		memset(queue_done, 0, sizeof(queue_done));
 
-		if (lcore_id == rte_get_main_lcore())
-			continue;
+		for (i = 0; i < nb_poll_map; i++) {
+			if (poll_map[i].port_id != portid)
+				continue;
 
-		if (queueid == nb_tx_queue)
-			break;
+			queueid = poll_map[i].queue_id;
+			lcore_id = (uint16_t)poll_map[i].lcore_id;
 
-		/* init TX queue */
-		printf("Setup txq=%u,%d,%d\n", lcore_id, queueid, socketid);
+			if (queueid >= nb_tx_queue) {
+				printf("--map: queue %u on port %u exceeds configured %u queues\n",
+				       queueid, portid, nb_tx_queue);
+				return -EINVAL;
+			}
 
-		ret = rte_eth_tx_queue_setup(portid, queueid, nb_txd, socketid, &tx_conf);
-		if (ret < 0) {
-			printf("rte_eth_tx_queue_setup: err=%d, port=%d\n", ret, portid);
-			return ret;
+			if (!queue_done[queueid]) {
+				printf("Setup txq=%u,q%u,p%u,%d\n", lcore_id, queueid, portid,
+				       socketid);
+				ret = rte_eth_tx_queue_setup(portid, queueid, nb_txd, socketid,
+							     &tx_conf);
+				if (ret < 0) {
+					printf("rte_eth_tx_queue_setup: err=%d, port=%d\n", ret,
+					       portid);
+					return ret;
+				}
+
+				printf("Setup rxq=%u,q%u,p%u,%d\n", lcore_id, queueid, portid,
+				       socketid);
+				ret = rte_eth_rx_queue_setup(portid, queueid, nb_rxd, socketid,
+							     &rx_conf, mbufpool[portid]);
+				if (ret < 0) {
+					printf("rte_eth_rx_queue_setup: err=%d, port=%d\n", ret,
+					       portid);
+					return ret;
+				}
+				queue_done[queueid] = 1;
+			}
+
+			lconf = &lcore_cfg[lcore_id];
+			lconf->queueid = queueid;
+			lconf->portid = portid;
+			lconf->poll_worker = 1;
 		}
+	} else {
+		queueid = 0;
+		for (lcore_id = 0; lcore_id < RTE_MAX_LCORE; lcore_id++) {
 
-		printf("Setup rxq=%u,%d,%d\n", lcore_id, queueid, socketid);
-		ret = rte_eth_rx_queue_setup(portid, queueid, nb_rxd, socketid, &rx_conf,
-					     mbufpool[portid]);
-		if (ret < 0) {
-			printf("rte_eth_rx_queue_setup: err=%d, port=%d\n", ret, portid);
-			return ret;
+			if (rte_lcore_is_enabled(lcore_id) == 0)
+				continue;
+
+			if (lcore_id == rte_get_main_lcore())
+				continue;
+
+			if (queueid == nb_tx_queue)
+				break;
+
+			/* init TX queue */
+			printf("Setup txq=%u,%d,%d\n", lcore_id, queueid, socketid);
+
+			ret = rte_eth_tx_queue_setup(portid, queueid, nb_txd, socketid, &tx_conf);
+			if (ret < 0) {
+				printf("rte_eth_tx_queue_setup: err=%d, port=%d\n", ret, portid);
+				return ret;
+			}
+
+			printf("Setup rxq=%u,%d,%d\n", lcore_id, queueid, socketid);
+			ret = rte_eth_rx_queue_setup(portid, queueid, nb_rxd, socketid, &rx_conf,
+						     mbufpool[portid]);
+			if (ret < 0) {
+				printf("rte_eth_rx_queue_setup: err=%d, port=%d\n", ret, portid);
+				return ret;
+			}
+
+			if (!poll_map_enabled()) {
+				lconf = &lcore_cfg[lcore_id];
+				lconf->queueid = queueid;
+			}
+
+			queueid++;
 		}
-
-		lconf = &lcore_cfg[lcore_id];
-		lconf->queueid = queueid;
-
-		queueid++;
+		if (queueid < nb_tx_queue) {
+			printf("IPSEC: insufficient lcores to create %u Rx/Tx queues on port %u "
+			       "(only %u queues set up; need one worker per queue). "
+			       "Use a larger -c coremask.\n",
+			       nb_tx_queue, portid, queueid);
+			return -EINVAL;
+		}
 	}
 
 	/* Init sa_index map with 4K size*/
@@ -1900,6 +2339,7 @@ ut_setup(int argc, char **argv)
 	uint16_t nb_rxd;
 	uint16_t nb_txd;
 	uint16_t portid;
+	unsigned int p;
 	int ret;
 
 	ret = rte_eal_init(argc, argv);
@@ -1914,6 +2354,17 @@ ut_setup(int argc, char **argv)
 	if (ret < 0)
 		return ret;
 
+	if (poll_map_enabled()) {
+		if (event_en) {
+			printf("--map is only valid with poll (--testmode) IPsec modes\n");
+			return -1;
+		}
+		if (!test_inline_ipsec_capable(testmode)) {
+			printf("--map requires an inline IPsec poll test mode\n");
+			return -1;
+		}
+	}
+
 	if (config_file && parse_cfg_file(config_file)) {
 		printf("Failed to parse config file %s\n", config_file);
 		return -1;
@@ -1925,13 +2376,58 @@ ut_setup(int argc, char **argv)
 		return -1;
 	}
 
+	nb_nix_ports = 0;
+	memset(test_port_ids, 0, sizeof(test_port_ids));
+	RTE_ETH_FOREACH_DEV(portid) {
+		char port_name[RTE_ETH_NAME_MAX_LEN] = {0};
+
+		if ((ethdev_port_mask & RTE_BIT64(portid)) == 0)
+			continue;
+		rte_eth_dev_get_name_by_port(portid, port_name);
+		if (strncmp(port_name, "net_pcap", strlen("net_pcap")) == 0) {
+			if (pcap_portid == -1) {
+				pcap_portid = portid;
+				printf("Detected pcap port %d (%s)\n", pcap_portid, port_name);
+			}
+			continue;
+		}
+		if (nb_nix_ports >= RTE_DIM(test_port_ids)) {
+			printf("Too many test ports in mask (max %zu)\n", RTE_DIM(test_port_ids));
+			return -1;
+		}
+		test_port_ids[nb_nix_ports++] = portid;
+	}
+
+	memset(port_spi_base, 0, sizeof(port_spi_base));
+	for (p = 0; p < nb_nix_ports; p++)
+		port_spi_base[test_port_ids[p]] = (uint32_t)p * num_sas;
+
+	nb_lcores = rte_lcore_count();
+
+	if (poll_map_enabled()) {
+		ret = check_poll_map();
+		if (ret)
+			return ret;
+
+		printf("%s: poll --map layout (%u entries), %u NIX port(s):",
+		       ipsec_test_mode_to_string(testmode), nb_poll_map, nb_nix_ports);
+		for (p = 0; p < nb_nix_ports; p++)
+			printf(" %u", test_port_ids[p]);
+		printf("\n");
+		for (p = 0; p < nb_poll_map; p++)
+			printf("  port %u  queue %u  lcore %u\n", poll_map[p].port_id,
+			       poll_map[p].queue_id, poll_map[p].lcore_id);
+	} else if (poll_mode && !event_en && nb_nix_ports > 1) {
+		printf("%s: poll without --map uses eth port %u only "
+		       "(first NIX port in --portmask); use --map for multi-port poll.\n",
+		       ipsec_test_mode_to_string(testmode), test_port_ids[0]);
+	}
+
 	ret = init_sess_mempool();
 	if (ret) {
 		printf("Unable to initialize session mempool: ret = %d\n", ret);
 		return -1;
 	}
-
-	nb_lcores = rte_lcore_count();
 
 	nb_rxd = RTE_TEST_RX_DESC_DEFAULT;
 	nb_txd = RTE_TEST_TX_DESC_DEFAULT;
@@ -1940,37 +2436,21 @@ ut_setup(int argc, char **argv)
 							   nb_lcores * MEMPOOL_CACHE_SIZE),
 					       NB_MBUF);
 
-	RTE_ETH_FOREACH_DEV(portid) {
-		char port_name[RTE_ETH_NAME_MAX_LEN] = {0};
-
-		if ((ethdev_port_mask & RTE_BIT64(portid)) == 0)
-			continue;
-
-		rte_eth_dev_get_name_by_port(portid, port_name);
-		if (strncmp(port_name, "net_pcap", strlen("net_pcap")) == 0) {
-			pcap_portid = portid;
-			printf("Detected pcap port %d (%s)\n", pcap_portid, port_name);
-			break;
-		}
-	}
-
 	/* Setup all available ports */
 	RTE_ETH_FOREACH_DEV(portid) {
+		uint16_t rxq, txq;
+
 		if ((ethdev_port_mask & RTE_BIT64(portid)) == 0)
 			continue;
 
-		if (testmode == POLL_IPSEC_INB_OUTB_PERF ||
-		    testmode == POLL_IPSEC_INB_PERF ||
-		    testmode == POLL_IPSEC_OUTB_PERF ||
-		    testmode == EVENT_IPSEC_INB_PERF ||
-		    testmode == EVENT_IPSEC_OUTB_PERF ||
-		    testmode == EVENT_IPSEC_INB_OUTB_PERF ||
-		    testmode == POLL_REASSEMBLY_INB_PERF ||
-		    testmode == EVENT_REASSEMBLY_INB_PERF)
-			ret = port_init(portid, nb_mbufs, nb_lcores - 1, nb_lcores - 1,
-					nb_rxd, nb_txd);
+		if (test_inline_ipsec_capable(testmode))
+			rxq = txq = poll_map_enabled() && eth_port_in_test_mask(portid) ?
+					   poll_map_port_nb_queues(portid) :
+					   (uint16_t)(nb_lcores - 1);
 		else
-			ret = port_init(portid, nb_mbufs, 1, 1, nb_rxd, nb_txd);
+			rxq = txq = 1;
+
+		ret = port_init(portid, nb_mbufs, rxq, txq, nb_rxd, nb_txd);
 	}
 	if (ret)
 		return -1;
@@ -1988,87 +2468,6 @@ ut_setup(int argc, char **argv)
 	}
 
 	init_lcore();
-
-	RTE_ETH_FOREACH_DEV(portid) {
-		if ((ethdev_port_mask & RTE_BIT64(portid)) == 0)
-			continue;
-
-		/* pcap port is already configured and started in port_init() */
-		if (portid == pcap_portid)
-			continue;
-
-		/* Enable PFC if requested */
-		if (pfc) {
-			struct rte_eth_pfc_queue_conf pfc_conf;
-			struct rte_eth_fc_conf fc_conf;
-
-			/* Disable flow control */
-			memset(&fc_conf, 0, sizeof(fc_conf));
-			fc_conf.mode = RTE_ETH_FC_NONE;
-			ret = rte_eth_dev_flow_ctrl_set(portid, &fc_conf);
-			if (ret) {
-				printf("Failed to disable flow control on port=%u, ret=%d\n",
-				       portid, ret);
-				return ret;
-			}
-
-			/* Enable PFC */
-			memset(&pfc_conf, 0, sizeof(pfc_conf));
-			pfc_conf.mode = RTE_ETH_FC_FULL;
-			pfc_conf.rx_pause.tx_qid = 0;
-			pfc_conf.rx_pause.tc = (portid + 3) % 8;
-			pfc_conf.tx_pause.rx_qid = 0;
-			pfc_conf.tx_pause.tc = (portid + 3) % 8;
-			ret = rte_eth_dev_priority_flow_ctrl_queue_configure(portid, &pfc_conf);
-			if (ret) {
-				printf("Failed to enable PFC %u on port=%u, ret=%d\n",
-				       pfc_conf.rx_pause.tc, portid, ret);
-				return ret;
-			}
-
-			printf("Enabled PFC class %u on port %d RX/TX\n", pfc_conf.rx_pause.tc,
-			       portid);
-		}
-
-		if (testmode == POLL_REASSEMBLY_INB_PERF ||
-		    testmode == EVENT_REASSEMBLY_INB_PERF) {
-			struct rte_eth_ip_reassembly_params reass_capa = {0};
-			ret = rte_eth_ip_reassembly_capability_get(portid, &reass_capa);
-			if (ret < 0) {
-				printf("rte_eth_ip_reassembly_capability_get: err=%d, port=%d\n",
-				       ret, portid);
-				return ret;
-			}
-			if (reass_timeout_ms > reass_capa.timeout_ms) {
-				printf("Reassembly timeout %u ms exceeds capability %u ms\n",
-				       reass_timeout_ms, reass_capa.timeout_ms);
-				return -EINVAL;
-			}
-			reass_capa.timeout_ms = reass_timeout_ms;
-			rte_eth_ip_reassembly_conf_set(portid, &reass_capa);
-		}
-
-		/* Start device */
-		ret = rte_eth_dev_start(portid);
-		if (ret < 0) {
-			printf("rte_eth_dev_start: err=%d, port=%d\n", ret, portid);
-			return ret;
-		}
-		/* always enable promiscuous */
-		ret = rte_eth_promiscuous_enable(portid);
-		if (ret != 0) {
-			printf("rte_eth_promiscuous_enable: err=%s, port=%d\n", rte_strerror(-ret),
-			       portid);
-			return ret;
-		}
-	}
-
-	check_all_ports_link_status(pcap_portid == -1 ? ethdev_port_mask :
-				     ethdev_port_mask & ~RTE_BIT64(pcap_portid));
-	flow_init();
-
-	if (pcap_portid != -1)
-		pcap_fetch();
 
 	return 0;
 }
@@ -2195,24 +2594,77 @@ destroy_outb_exp_sa(struct outb_sa_exp_info *outb_exp_sa)
 }
 
 static void
+print_ipsec_sa_stats(void)
+{
+	struct rte_security_ctx *sec_ctx;
+	struct rte_security_stats stats;
+	unsigned int pi;
+	unsigned int stats_ports;
+	uint32_t portid;
+	uint32_t spi_base;
+	uint16_t port_sa_idx;
+	uint64_t pkts, pps;
+	int i;
+
+	stats_ports = nb_nix_ports != 0 ? nb_nix_ports : 1u;
+
+	for (pi = 0; pi < stats_ports; pi++) {
+		portid = nb_nix_ports != 0 ? test_port_ids[pi] : 0;
+		sec_ctx = rte_eth_dev_get_sec_ctx(portid);
+		spi_base = port_spi_base[portid];
+		for (i = 1; i <= (int)num_sas; i++) {
+			port_sa_idx = (uint16_t)((uint32_t)i + spi_base);
+			if (inb_sas[port_sa_idx].sa) {
+				rte_security_session_stats_get(sec_ctx,
+							       inb_sas[port_sa_idx].sa,
+							       &stats);
+				pkts = stats.ipsec.ipackets;
+				if (pkts >= last_sa_inb_pkts[port_sa_idx])
+					pps = stats_tmo ? (pkts - last_sa_inb_pkts[port_sa_idx]) /
+							  stats_tmo :
+							  0;
+				else
+					pps = 0;
+				last_sa_inb_pkts[port_sa_idx] = pkts;
+				printf("[p%u SPI 0x%x] %" PRIu64 " inb_pkts (%" PRIu64 " inb_pps), ",
+				       portid, inb_sas[port_sa_idx].sa_data->spi, pkts, pps);
+			}
+			if (outb_sas[port_sa_idx].sa) {
+				rte_security_session_stats_get(sec_ctx,
+							       outb_sas[port_sa_idx].sa,
+							       &stats);
+				pkts = stats.ipsec.opackets;
+				if (pkts >= last_sa_outb_pkts[port_sa_idx])
+					pps = stats_tmo ? (pkts - last_sa_outb_pkts[port_sa_idx]) /
+							  stats_tmo :
+							  0;
+				else
+					pps = 0;
+				last_sa_outb_pkts[port_sa_idx] = pkts;
+				printf("[p%u SPI 0x%x] %" PRIu64 " outb_pkts (%" PRIu64 " outb_pps)",
+				       portid, outb_sas[port_sa_idx].sa_data->spi, pkts, pps);
+			}
+			if (inb_sas[port_sa_idx].sa || outb_sas[port_sa_idx].sa)
+				printf("\n");
+		}
+	}
+}
+
+static void
 print_inb_outb_stats(void)
 {
 	struct outb_sa_exp_info *sa_exp, *sa_exp_next;
 	uint64_t last_rx = 0, last_tx = 0;
 	uint64_t curr_rx = 0, curr_tx = 0;
-	struct rte_security_ctx *sec_ctx;
-	struct rte_security_stats stats;
 	uint64_t curr_ipsec_failed = 0;
 	uint64_t curr_rx_ipsec = 0;
 	uint64_t curr_inb_sas = 0;
 	uint64_t last_inb_sas = 0;
 	uint64_t curr_outb_sas = 0;
 	uint64_t last_outb_sas = 0;
-	uint32_t portid = 0;
 	uint16_t lcore_id;
 	struct timespec tv;
 	struct timeval now;
-	int i;
 
 	while (!force_quit) {
 		curr_rx = 0;
@@ -2238,26 +2690,8 @@ print_inb_outb_stats(void)
 		       (curr_inb_sas - last_inb_sas) / stats_tmo,
 		       (curr_outb_sas - last_outb_sas) / stats_tmo);
 
-		if (ipsec_stats) {
-			sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-			for (i = 0; i <= (int)num_sas; i++) {
-				if (inb_sas[i].sa) {
-					rte_security_session_stats_get(sec_ctx, inb_sas[i].sa,
-								       &stats);
-					printf("[SPI 0x%x] %" PRIu64 " inb_pkts, ",
-					       inb_sas[i].sa_data->spi, stats.ipsec.ipackets);
-				}
-				if (outb_sas[i].sa) {
-					rte_security_session_stats_get(sec_ctx, outb_sas[i].sa,
-								       &stats);
-					printf("[SPI 0x%x] %" PRIu64 " outb_pkts",
-					       outb_sas[i].sa_data->spi, stats.ipsec.opackets);
-				}
-
-				if (inb_sas[i].sa || outb_sas[i].sa)
-					printf("\n");
-			}
-		}
+		if (ipsec_stats)
+			print_ipsec_sa_stats();
 		printf("\n");
 
 		gettimeofday(&now, NULL);
@@ -2293,15 +2727,11 @@ print_stats(void)
 {
 	uint64_t last_rx = 0, last_tx = 0;
 	uint64_t curr_rx = 0, curr_tx = 0;
-	struct rte_security_ctx *sec_ctx;
-	struct rte_security_stats stats;
 	uint64_t curr_ipsec_failed = 0;
 	uint64_t curr_rx_ipsec = 0;
 	uint64_t curr_inb_sas = 0;
 	uint64_t last_inb_sas = 0;
-	uint32_t portid = 0;
 	uint16_t lcore_id;
-	int i;
 
 	while (!force_quit) {
 		curr_rx = 0;
@@ -2325,24 +2755,7 @@ print_stats(void)
 		       (curr_inb_sas - last_inb_sas) / stats_tmo);
 
 		if (ipsec_stats) {
-			sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-			for (i = 0; i <= (int)num_sas; i++) {
-				if (inb_sas[i].sa) {
-					rte_security_session_stats_get(sec_ctx, inb_sas[i].sa,
-								       &stats);
-					printf("[SPI 0x%x] %" PRIu64 " inb_pkts, ",
-					       inb_sas[i].sa_data->spi, stats.ipsec.ipackets);
-				}
-				if (outb_sas[i].sa) {
-					rte_security_session_stats_get(sec_ctx, outb_sas[i].sa,
-								       &stats);
-					printf("[SPI 0x%x] %" PRIu64 " outb_pkts",
-					       outb_sas[i].sa_data->spi, stats.ipsec.opackets);
-				}
-
-				if (inb_sas[i].sa || outb_sas[i].sa)
-					printf("\n");
-			}
+			print_ipsec_sa_stats();
 			printf("\n");
 		}
 
@@ -2397,6 +2810,7 @@ poll_mode_inb_outb_worker(void *args)
 	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
 	uint32_t nb_rx, nb_tx, j, k;
+	uint16_t port_sa_idx;
 	uint16_t sa_counter = 0;
 	struct lcore_cfg *lconf;
 	uint16_t sa_index = 0;
@@ -2408,11 +2822,13 @@ poll_mode_inb_outb_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
+
 	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
 
 	if (lconf->tx_first_cnt) {
@@ -2424,7 +2840,8 @@ poll_mode_inb_outb_worker(void *args)
 		for (j = 0; j < lconf->tx_first_cnt; j++) {
 			pkt = lconf->tx_first[j];
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			if (sa == NULL) {
 				rte_pktmbuf_free(pkt);
 				continue;
@@ -2479,13 +2896,14 @@ poll_mode_inb_outb_worker(void *args)
 
 				lconf->rx_ipsec_pkts += 1;
 				sa_data = (struct ipsec_session_data *) *rte_security_dynfield(pkt);
-				sa_index = sa_data->spi;
+				port_sa_idx = (uint16_t)sa_data->spi;
 			} else {
 				sa_index = num_sas > 1 ?
 					(sa_counter % num_sas) + 1 : 1;
 				sa_counter += 1;
+				port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
 			}
-			sa = outb_sas[sa_index].sa;
+			sa = outb_sas[port_sa_idx].sa;
 			rte_security_set_pkt_metadata(sec_ctx, sa, pkt, NULL);
 			pkt->ol_flags = RTE_MBUF_F_TX_SEC_OFFLOAD;
 			pkt->l2_len = RTE_ETHER_HDR_LEN;
@@ -2630,13 +3048,14 @@ handle_inb_outb_event(uint32_t lcore_id, struct rte_security_ctx *sec_ctx, struc
 	struct lcore_cfg *info = &lcore_cfg[lcore_id];
 	uint64_t ol_flags = pkt->ol_flags;
 	struct rte_security_session *sa;
+	uint16_t port_sa_idx;
 	uint16_t sa_index = 0;
 
 	info->rx_ipsec_pkts += !!(ol_flags & RTE_MBUF_F_RX_SEC_OFFLOAD);
 #if !defined(MSNS_CN9K)
 	if (likely(ol_flags & RTE_MBUF_F_RX_SEC_OFFLOAD)) {
 		if (unlikely(softexp))
-			handle_inb_soft_exp(0, pkt, lcore_id);
+			handle_inb_soft_exp(pkt->port, pkt, lcore_id);
 
 		if (unlikely(inl_inb_oop))
 			handle_inb_oop(pkt);
@@ -2663,13 +3082,14 @@ handle_inb_outb_event(uint32_t lcore_id, struct rte_security_ctx *sec_ctx, struc
 		struct ipsec_session_data *sa_data;
 
 		sa_data = (struct ipsec_session_data *) *rte_security_dynfield(pkt);
-		sa_index = sa_data->spi;
+		port_sa_idx = (uint16_t)sa_data->spi;
 	} else {
 		sa_index = num_sas > 1 ?
 			(*sa_counter % num_sas) + 1 : 1;
 		*sa_counter += 1;
+		port_sa_idx = (uint16_t)(port_spi_base[info->portid] + sa_index);
 	}
-	sa = outb_sas[sa_index].sa;
+	sa = outb_sas[port_sa_idx].sa;
 	rte_security_set_pkt_metadata(sec_ctx, sa, pkt, NULL);
 
 	/* Provide L2 len for Outbound processing */
@@ -2686,6 +3106,7 @@ event_inb_outb_worker(void *args)
 	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
 	struct rte_event_vector *vec;
+	uint16_t port_sa_idx;
 	unsigned int nb_rx = 0, nb_tx;
 	uint16_t sa_counter = 0;
 	uint16_t sa_index;
@@ -2701,6 +3122,8 @@ event_inb_outb_worker(void *args)
 	       info->event_port_id);
 
 	if (info->tx_first_cnt) {
+		uint16_t portid = info->portid;
+
 		printf("IPSEC: sending first %u packets on lcore %u\n",
 		       info->tx_first_cnt, lcore_id);
 
@@ -2710,7 +3133,8 @@ event_inb_outb_worker(void *args)
 		for (j = 0; j < info->tx_first_cnt; j++) {
 			pkt = info->tx_first[j];
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			if (sa == NULL) {
 				rte_pktmbuf_free(pkt);
 				continue;
@@ -2826,7 +3250,7 @@ handle_inb_event(uint32_t lcore_id, struct rte_mbuf *pkt)
 #if !defined(MSNS_CN9K)
 	if (likely(ol_flags & RTE_MBUF_F_RX_SEC_OFFLOAD)) {
 		if (unlikely(softexp))
-			handle_inb_soft_exp(0, pkt, lcore_id);
+			handle_inb_soft_exp(pkt->port, pkt, lcore_id);
 
 		if (unlikely(inl_inb_oop))
 			handle_inb_oop(pkt);
@@ -2967,18 +3391,21 @@ fixup_ip_hdr(struct rte_mbuf *pkt, uint16_t pkt_len)
 }
 
 static __rte_always_inline int
-handle_outb_event(uint32_t lcore_id, struct rte_security_ctx *sec_ctx, struct rte_mbuf *pkt,
-		  uint16_t *sa_counter)
+handle_outb_event(uint32_t lcore_id, struct rte_mbuf *pkt, uint16_t *sa_counter)
 {
+	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
 	uint16_t sa_index;
+	uint16_t port_sa_idx;
 
 	RTE_SET_USED(lcore_id);
 
+	sec_ctx = rte_eth_dev_get_sec_ctx(pkt->port);
 	sa_index = num_sas > 1 ?
 		(*sa_counter % num_sas) + 1 : 1;
 	*sa_counter += 1;
-	sa = outb_sas[sa_index].sa;
+	port_sa_idx = (uint16_t)(port_spi_base[pkt->port] + sa_index);
+	sa = outb_sas[port_sa_idx].sa;
 	rte_security_set_pkt_metadata(sec_ctx, sa, pkt, NULL);
 
 	/* Provide L2 len for Outbound processing */
@@ -2992,7 +3419,6 @@ event_outb_worker(void *args)
 {
 	uint32_t lcore_id = rte_lcore_id();
 	struct lcore_cfg *info = &lcore_cfg[lcore_id];
-	struct rte_security_ctx *sec_ctx;
 	unsigned int nb_rx = 0, nb_tx;
 	struct rte_event_vector *vec;
 	uint16_t sa_counter = 0;
@@ -3001,8 +3427,6 @@ event_outb_worker(void *args)
 	uint16_t i, j;
 
 	(void)args;
-
-	sec_ctx = rte_eth_dev_get_sec_ctx(lcore_cfg[lcore_id].portid);
 
 	printf("Launching event mode worker on lcore=%u, event_port_id=%u\n", lcore_id,
 	       info->event_port_id);
@@ -3035,8 +3459,7 @@ event_outb_worker(void *args)
 			j = 0;
 			for (i = 0; i < nb_rx; i++) {
 				pkt = vec->mbufs[i];
-				if (unlikely(handle_outb_event(lcore_id, sec_ctx, pkt,
-							       &sa_counter)))
+				if (unlikely(handle_outb_event(lcore_id, pkt, &sa_counter)))
 					continue;
 				vec->mbufs[j++] = pkt;
 			}
@@ -3053,8 +3476,7 @@ event_outb_worker(void *args)
 			pkt = ev.mbuf;
 			rte_prefetch0(rte_pktmbuf_mtod(pkt, void *));
 
-			if (unlikely(handle_outb_event(lcore_id, sec_ctx, pkt,
-						       &sa_counter)))
+			if (unlikely(handle_outb_event(lcore_id, pkt, &sa_counter)))
 				continue;
 
 			/* Save eth queue for Tx */
@@ -3096,6 +3518,7 @@ event_outb_loopback_worker(void *args)
 	struct lcore_cfg *info = &lcore_cfg[lcore_id];
 	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
+	uint16_t port_sa_idx;
 	unsigned int nb_rx = 0, nb_tx;
 	struct rte_event_vector *vec;
 	uint16_t sa_counter = 0;
@@ -3122,7 +3545,9 @@ event_outb_loopback_worker(void *args)
 		for (j = 0; j < info->tx_first_cnt; j++) {
 			pkt = info->tx_first[j];
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[lcore_cfg[lcore_id].portid] +
+					      sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			if (sa == NULL) {
 				rte_pktmbuf_free(pkt);
 				continue;
@@ -3177,8 +3602,7 @@ event_outb_loopback_worker(void *args)
 			for (i = 0; i < nb_rx; i++) {
 				pkt = vec->mbufs[i];
 				fixup_ip_hdr(pkt, pkt_len);
-				if (unlikely(handle_outb_event(lcore_id, sec_ctx, pkt,
-							       &sa_counter)))
+				if (unlikely(handle_outb_event(lcore_id, pkt, &sa_counter)))
 					continue;
 				vec->mbufs[j++] = pkt;
 			}
@@ -3196,8 +3620,7 @@ event_outb_loopback_worker(void *args)
 			rte_prefetch0(rte_pktmbuf_mtod(pkt, void *));
 
 			fixup_ip_hdr(pkt, pkt_len);
-			if (unlikely(handle_outb_event(lcore_id, sec_ctx, pkt,
-						       &sa_counter)))
+			if (unlikely(handle_outb_event(lcore_id, pkt, &sa_counter)))
 				continue;
 
 			/* Save eth queue for Tx */
@@ -3247,11 +3670,12 @@ poll_mode_inb_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
 
 	while (!force_quit) {
 
@@ -3320,11 +3744,12 @@ poll_mode_inb_rxonly_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
 
 	while (!force_quit) {
 
@@ -3517,11 +3942,12 @@ poll_mode_reass_inb_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
 
 	while (!force_quit) {
 
@@ -3574,6 +4000,7 @@ poll_mode_outb_worker(void *args)
 	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
 	uint32_t nb_rx, nb_tx, j, k;
+	uint16_t port_sa_idx;
 	uint16_t sa_counter = 0;
 	struct lcore_cfg *lconf;
 	uint16_t sa_index = 0;
@@ -3584,11 +4011,13 @@ poll_mode_outb_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
+
 	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
 
 	while (!force_quit) {
@@ -3609,7 +4038,8 @@ poll_mode_outb_worker(void *args)
 				(sa_counter % num_sas) + 1 : 1;
 			sa_counter += 1;
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			rte_security_set_pkt_metadata(sec_ctx, sa, pkt, NULL);
 			pkt->ol_flags = RTE_MBUF_F_TX_SEC_OFFLOAD;
 			pkt->l2_len = RTE_ETHER_HDR_LEN;
@@ -3638,6 +4068,7 @@ poll_mode_outb_loopback_worker(void *args)
 	struct rte_security_ctx *sec_ctx;
 	struct rte_security_session *sa;
 	uint32_t nb_rx, nb_tx, j, k;
+	uint16_t port_sa_idx;
 	uint16_t sa_counter = 0;
 	struct lcore_cfg *lconf;
 	uint16_t sa_index = 0;
@@ -3649,11 +4080,13 @@ poll_mode_outb_loopback_worker(void *args)
 	(void)args;
 	lcore_id = rte_lcore_id();
 	lconf = &lcore_cfg[lcore_id];
+	if (poll_map_lcore_skip(lconf))
+		return 0;
 	queueid = lconf->queueid;
-
-	printf("IPSEC: entering main loop on lcore %u\n", lcore_id);
-
 	portid = lconf->portid;
+
+	printf("IPSEC: entering main loop on lcore %u port %u\n", lcore_id, portid);
+
 	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
 
 	if (lconf->tx_first_cnt) {
@@ -3665,7 +4098,8 @@ poll_mode_outb_loopback_worker(void *args)
 		for (j = 0; j < lconf->tx_first_cnt; j++) {
 			pkt = lconf->tx_first[j];
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			if (sa == NULL) {
 				rte_pktmbuf_free(pkt);
 				continue;
@@ -3706,7 +4140,8 @@ poll_mode_outb_loopback_worker(void *args)
 				(sa_counter % num_sas) + 1 : 1;
 			sa_counter += 1;
 
-			sa = outb_sas[sa_index].sa;
+			port_sa_idx = (uint16_t)(port_spi_base[portid] + sa_index);
+			sa = outb_sas[port_sa_idx].sa;
 			rte_security_set_pkt_metadata(sec_ctx, sa, pkt, NULL);
 			pkt->ol_flags = RTE_MBUF_F_TX_SEC_OFFLOAD;
 			pkt->l2_len = RTE_ETHER_HDR_LEN;
@@ -3772,9 +4207,10 @@ setup_ipsec_inb_sessions(int portid, struct ipsec_session_data *conf,
 {
 	enum rte_security_ipsec_sa_direction dir = RTE_SECURITY_IPSEC_SA_DIR_INGRESS;
 	const struct rte_security_capability *sec_cap;
+	uint32_t spi_base = port_spi_base[portid];
 	struct ipsec_session_data *sa_data;
 	struct rte_security_ctx *sec_ctx;
-	uint32_t sa_index = 0;
+	uint16_t sa_index;
 	int ret, i;
 
 	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
@@ -3801,7 +4237,7 @@ setup_ipsec_inb_sessions(int portid, struct ipsec_session_data *conf,
 	}
 
 	for (i = 1; i <= (int)num_sas; i++) {
-		sa_index = i;
+		sa_index = (uint16_t)(spi_base + (uint32_t)i);
 
 		sa_data = rte_zmalloc(NULL, sizeof(*sa_data), 0);
 		if (sa_data == NULL) {
@@ -3834,9 +4270,10 @@ setup_ipsec_inb_sessions(int portid, struct ipsec_session_data *conf,
 exit:
 	i--;
 	for (; i > 0; i--) {
-		if (inb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, inb_sas[i].sa);
-		rte_free(inb_sas[i].sa_data);
+		sa_index = (uint16_t)(port_spi_base[portid] + (uint32_t)i);
+		if (inb_sas[sa_index].sa)
+			rte_security_session_destroy(sec_ctx, inb_sas[sa_index].sa);
+		rte_free(inb_sas[sa_index].sa_data);
 	}
 	return ret;
 }
@@ -3849,7 +4286,7 @@ setup_ipsec_outb_sessions(int portid, struct ipsec_session_data *conf,
 	const struct rte_security_capability *sec_cap;
 	enum rte_security_session_action_type action;
 	struct ipsec_session_data *sa_data;
-	uint32_t sa_index = 0;
+	uint16_t sa_index;
 	void *sec_ctx;
 	int ret = 0, i;
 
@@ -3881,8 +4318,11 @@ setup_ipsec_outb_sessions(int portid, struct ipsec_session_data *conf,
 		printf("No suitable security capability found\n");
 		return -1;
 	}
+	{
+		uint32_t spi_base = port_spi_base[portid];
+
 	for (i = 1; i <= (int)num_sas; i++) {
-		sa_index = i;
+		sa_index = (uint16_t)(spi_base + (uint32_t)i);
 
 		sa_data = rte_zmalloc(NULL, sizeof(*sa_data), 0);
 		if (sa_data == NULL)
@@ -3899,15 +4339,18 @@ setup_ipsec_outb_sessions(int portid, struct ipsec_session_data *conf,
 		}
 		/* Create Inline IPsec inbound session. */
 		if (testmode == EVENT_IPSEC_INB_LAOUTB_PERF)
-			ret = create_ipsec_laoutb_perf_session(sa_data, 0, &outb_sas[sa_index].sa);
+			ret = create_ipsec_laoutb_perf_session(sa_data, 0,
+							       &outb_sas[sa_index].sa);
 		else
-			ret = create_ipsec_perf_session(sa_data, portid, &outb_sas[sa_index].sa);
+			ret = create_ipsec_perf_session(sa_data, portid,
+							&outb_sas[sa_index].sa);
 
 		if (ret) {
 			rte_free(outb_sas[sa_index].sa_data);
 			goto exit;
 		}
 		outb_sas[sa_index].sa_data = sa_data;
+	}
 	}
 	if (softexp && testmode != EVENT_IPSEC_INB_LAOUTB_PERF)
 		rte_eth_dev_callback_register(portid, RTE_ETH_EVENT_IPSEC,
@@ -3918,9 +4361,10 @@ setup_ipsec_outb_sessions(int portid, struct ipsec_session_data *conf,
 exit:
 	i--;
 	for (; i > 0; i--) {
-		if (outb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, outb_sas[i].sa);
-		rte_free(outb_sas[i].sa_data);
+		sa_index = (uint16_t)(port_spi_base[portid] + (uint32_t)i);
+		if (outb_sas[sa_index].sa)
+			rte_security_session_destroy(sec_ctx, outb_sas[sa_index].sa);
+		rte_free(outb_sas[sa_index].sa_data);
 	}
 	return ret;
 }
@@ -3968,10 +4412,10 @@ event_ipsec_inb_laoutb_perf(void)
 
 	printf("\n");
 
-	/* Start event dev */
-	ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		return ret;
 
-	/* launch per-lcore init on every lcore */
 	rte_eal_mp_remote_launch(event_inb_laoutb_worker, NULL, SKIP_MAIN);
 	/* Print stats */
 	print_inb_outb_stats();
@@ -4001,58 +4445,149 @@ inb_sas_destroy:
 	return ret;
 }
 
+static void
+destroy_ipsec_inb_ports(bool destroy_flow)
+{
+	struct rte_security_ctx *sec_ctx;
+	uint16_t port_sa_idx;
+	uint16_t pid, pi;
+	int i;
+
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		if (destroy_flow) {
+			if (action_alg == DEFAULT_SEC_ACTION_ALG)
+				destroy_default_ipsec_flow(pid);
+			else
+				destroy_default_flow(pid);
+		}
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL)
+			continue;
+		for (i = 1; i <= (int)num_sas; i++) {
+			port_sa_idx = (uint16_t)(port_spi_base[pid] + (uint32_t)i);
+			if (inb_sas[port_sa_idx].sa)
+				rte_security_session_destroy(sec_ctx, inb_sas[port_sa_idx].sa);
+			rte_free(inb_sas[port_sa_idx].sa_data);
+		}
+	}
+}
+
+static void
+destroy_ipsec_outb_ports(void)
+{
+	struct rte_security_ctx *sec_ctx;
+	uint16_t port_sa_idx;
+	uint16_t pid, pi;
+	int i;
+
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		if (softexp)
+			rte_eth_dev_callback_unregister(pid, RTE_ETH_EVENT_IPSEC,
+							outb_sa_exp_event_callback, NULL);
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL)
+			continue;
+		for (i = 1; i <= (int)num_sas; i++) {
+			port_sa_idx = (uint16_t)(port_spi_base[pid] + (uint32_t)i);
+			if (outb_sas[port_sa_idx].sa)
+				rte_security_session_destroy(sec_ctx, outb_sas[port_sa_idx].sa);
+			rte_free(outb_sas[port_sa_idx].sa_data);
+		}
+	}
+}
+
+static void
+destroy_ipsec_inb_outb_ports(bool destroy_flow)
+{
+	struct rte_security_ctx *sec_ctx;
+	uint16_t port_sa_idx;
+	uint16_t pid, pi;
+	int i;
+
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		if (destroy_flow) {
+			if (action_alg == DEFAULT_SEC_ACTION_ALG)
+				destroy_default_ipsec_flow(pid);
+			else
+				destroy_default_flow(pid);
+		}
+		if (softexp)
+			rte_eth_dev_callback_unregister(pid, RTE_ETH_EVENT_IPSEC,
+							outb_sa_exp_event_callback, NULL);
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL)
+			continue;
+		for (i = 1; i <= (int)num_sas; i++) {
+			port_sa_idx = (uint16_t)(port_spi_base[pid] + (uint32_t)i);
+			if (outb_sas[port_sa_idx].sa)
+				rte_security_session_destroy(sec_ctx, outb_sas[port_sa_idx].sa);
+			rte_free(outb_sas[port_sa_idx].sa_data);
+			if (inb_sas[port_sa_idx].sa)
+				rte_security_session_destroy(sec_ctx, inb_sas[port_sa_idx].sa);
+			rte_free(inb_sas[port_sa_idx].sa_data);
+		}
+	}
+}
+
 static int
 ipsec_inb_outb_perf(void)
 {
-	enum rte_security_ipsec_tunnel_type tun_type = RTE_SECURITY_IPSEC_TUNNEL_IPV4;
+	enum rte_security_ipsec_tunnel_type tun_type;
 	struct rte_security_ctx *sec_ctx;
-	unsigned int portid = 0;
 	uint16_t lcore_id;
-	int ret = 0, i;
+	uint16_t pid, pi;
+	int ret = 0;
+
+	tun_type = RTE_SECURITY_IPSEC_TUNNEL_IPV4;
 
 	TAILQ_INIT(&sa_exp_q);
 
-	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-	if (sec_ctx == NULL) {
-		printf("Ethernet device doesn't support security features.\n");
+	if (nb_nix_ports == 0) {
+		printf("No ethdev ports in --portmask (non-pcap)\n");
 		return -1;
 	}
 
-	dump_alg_data(sess_conf);
-	/* Create one ESP rule per alg on port 0 and it would apply on all ports
-	 * due to custom_act
-	 */
-	ret = setup_ipsec_inb_sessions(portid, sess_conf, tun_type);
-	if (ret) {
-		printf("IPsec inbound sessions creation failed\n");
-		return ret;
-	}
-	ret = setup_ipsec_outb_sessions(portid, sess_conf, tun_type);
-	if (ret) {
-		printf("IPsec outbound sessions creation failed\n");
-		goto inb_sas_destroy;
-	}
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL) {
+			printf("Ethernet doesn't support security features (port %u).\n", pid);
+			return -1;
+		}
 
-	if (action_alg == DEFAULT_SEC_ACTION_ALG) {
-		if (inl_inb_oop)
-			/* OOP will be applied to all SAs, so pass any one SA
-			 * to config OOP flow rule, else Individual ESP rule per
-			 * SA can be created to work with particular NPC profile
-			 */
-			create_default_ipsec_oop_flow(portid, inb_sas[1].sa);
-		else
-			create_default_ipsec_flow(portid);
+		dump_alg_data(sess_conf);
+		ret = setup_ipsec_inb_sessions(pid, sess_conf, tun_type);
+		if (ret) {
+			printf("IPsec inbound sessions creation failed on port %u\n", pid);
+			goto inb_sas_destroy;
+		}
+		ret = setup_ipsec_outb_sessions(pid, sess_conf, tun_type);
+		if (ret) {
+			printf("IPsec outbound sessions creation failed on port %u\n", pid);
+			goto inb_sas_destroy;
+		}
+
+		if (action_alg == DEFAULT_SEC_ACTION_ALG) {
+			if (inl_inb_oop)
+				create_default_ipsec_oop_flow(
+					pid, inb_sas[port_spi_base[pid] + 1].sa);
+			else
+				create_default_ipsec_flow(pid);
+		}
 	}
 
 	printf("\n");
 
-	/* launch per-lcore init on every lcore */
-	if (event_en) {
-		/* Start event dev */
-		ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		return ret;
 
+	if (event_en)
 		rte_eal_mp_remote_launch(event_inb_outb_worker, NULL, SKIP_MAIN);
-	} else if (poll_mode)
+	else if (poll_mode)
 		rte_eal_mp_remote_launch(poll_mode_inb_outb_worker, NULL, SKIP_MAIN);
 
 	/* Print stats */
@@ -4063,26 +4598,11 @@ ipsec_inb_outb_perf(void)
 			break;
 	}
 
-	if (action_alg == DEFAULT_SEC_ACTION_ALG)
-		destroy_default_ipsec_flow(portid);
-	else
-		destroy_default_flow(portid);
+	destroy_ipsec_inb_outb_ports(true);
+	return ret;
 
-	if (softexp)
-		rte_eth_dev_callback_unregister(portid, RTE_ETH_EVENT_IPSEC,
-						outb_sa_exp_event_callback, NULL);
-	for (i = 0; i <= (int)num_sas; i++) {
-		if (outb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, outb_sas[i].sa);
-		rte_free(outb_sas[i].sa_data);
-	}
 inb_sas_destroy:
-	for (i = 0; i <= (int)num_sas; i++) {
-		if (inb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, inb_sas[i].sa);
-		rte_free(inb_sas[i].sa_data);
-	}
-
+	destroy_ipsec_inb_outb_ports(false);
 	return ret;
 }
 
@@ -4090,41 +4610,50 @@ static int
 reassembly_inb_perf(void)
 {
 	enum rte_security_ipsec_tunnel_type tun_type = RTE_SECURITY_IPSEC_TUNNEL_IPV4;
-	struct rte_security_ctx *sec_ctx = NULL;
-	unsigned int portid = 0;
+	struct rte_security_ctx *sec_ctx;
+	uint16_t pid, pi;
 	uint16_t lcore_id;
-	int ret = 0, i;
+	int ret = 0;
+
+	if (nb_nix_ports == 0) {
+		printf("No ethdev ports in --portmask (non-pcap)\n");
+		return -1;
+	}
 
 	if (plain_reass_ena)
 		goto receive;
+
 	dump_alg_data(sess_conf);
 
-	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-	if (sec_ctx == NULL) {
-		printf("Ethernet device doesn't support security features.\n");
-		return -1;
-	}
-	ret = setup_ipsec_inb_sessions(portid, sess_conf, tun_type);
-	if (ret) {
-		printf("IPsec inbound sessions creation failed\n");
-		return ret;
-	}
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL) {
+			printf("Ethernet device doesn't support security features (port %u).\n",
+			       pid);
+			ret = -1;
+			goto inb_sas_destroy;
+		}
+		ret = setup_ipsec_inb_sessions(pid, sess_conf, tun_type);
+		if (ret) {
+			printf("IPsec inbound sessions creation failed on port %u\n", pid);
+			goto inb_sas_destroy;
+		}
 
-	if (action_alg == DEFAULT_SEC_ACTION_ALG)
-		create_default_ipsec_flow(portid);
+		if (action_alg == DEFAULT_SEC_ACTION_ALG)
+			create_default_ipsec_flow(pid);
+	}
 
 	printf("\n");
 receive:
-	if (event_en) {
-		/* Start event dev */
-		ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		return ret;
 
-		/* launch per-lcore init on every lcore */
+	if (event_en)
 		rte_eal_mp_remote_launch(event_reass_inb_worker, NULL, SKIP_MAIN);
-	} else if (poll_mode) {
-		/* launch per-lcore init on every lcore */
+	else if (poll_mode)
 		rte_eal_mp_remote_launch(poll_mode_reass_inb_worker, NULL, SKIP_MAIN);
-	}
 
 	/* Print stats */
 	print_stats();
@@ -4134,18 +4663,12 @@ receive:
 			break;
 	}
 
-	if (!plain_reass_ena) {
-		if (action_alg == DEFAULT_SEC_ACTION_ALG)
-			destroy_default_ipsec_flow(portid);
-		else
-			destroy_default_flow(portid);
+	if (!plain_reass_ena)
+		destroy_ipsec_inb_ports(true);
+	return ret;
 
-		for (i = 0; i <= (int)num_sas; i++) {
-			if (inb_sas[i].sa)
-				rte_security_session_destroy(sec_ctx, inb_sas[i].sa);
-			rte_free(inb_sas[i].sa_data);
-		}
-	}
+inb_sas_destroy:
+	destroy_ipsec_inb_ports(false);
 	return ret;
 }
 
@@ -4154,44 +4677,54 @@ ipsec_inb_perf(void)
 {
 	enum rte_security_ipsec_tunnel_type tun_type = RTE_SECURITY_IPSEC_TUNNEL_IPV4;
 	struct rte_security_ctx *sec_ctx;
-	unsigned int portid = 0;
 	uint16_t lcore_id;
-	int ret = 0, i;
+	uint16_t pid, pi;
+	int ret = 0;
+
+	if (nb_nix_ports == 0) {
+		printf("No ethdev ports in --portmask (non-pcap)\n");
+		return -1;
+	}
 
 	dump_alg_data(sess_conf);
 
-	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-	if (sec_ctx == NULL) {
-		printf("Ethernet device doesn't support security features.\n");
-		return -1;
-	}
-	ret = setup_ipsec_inb_sessions(portid, sess_conf, tun_type);
-	if (ret) {
-		printf("IPsec inbound sessions creation failed\n");
-		return ret;
-	}
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL) {
+			printf("Ethernet device doesn't support security features (port %u).\n",
+			       pid);
+			ret = -1;
+			goto inb_sas_destroy;
+		}
+		ret = setup_ipsec_inb_sessions(pid, sess_conf, tun_type);
+		if (ret) {
+			printf("IPsec inbound sessions creation failed on port %u\n", pid);
+			goto inb_sas_destroy;
+		}
 
-	if (action_alg == DEFAULT_SEC_ACTION_ALG) {
-		if (inl_inb_oop)
-			/* OOP will be applied to all SAs, so pass any one SA
-			 * to config OOP flow rule, else Individual ESP rule per
-			 * SA can be created to work with particular NPC profile
-			 */
-			create_default_ipsec_oop_flow(portid, inb_sas[1].sa);
-		else
-			create_default_ipsec_flow(portid);
+		if (action_alg == DEFAULT_SEC_ACTION_ALG) {
+			if (inl_inb_oop)
+				/* OOP will be applied to all SAs, so pass any one SA
+				 * to config OOP flow rule, else Individual ESP rule per
+				 * SA can be created to work with particular NPC profile
+				 */
+				create_default_ipsec_oop_flow(
+					pid, inb_sas[port_spi_base[pid] + 1].sa);
+			else
+				create_default_ipsec_flow(pid);
+		}
 	}
 
 	printf("\n");
 
-	if (event_en) {
-		/* Start event dev */
-		ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		return ret;
 
-		/* launch per-lcore init on every lcore */
+	if (event_en)
 		rte_eal_mp_remote_launch(event_inb_worker, NULL, SKIP_MAIN);
-	} else if (poll_mode) {
-		/* launch per-lcore init on every lcore */
+	else if (poll_mode) {
 		if (rx_only)
 			rte_eal_mp_remote_launch(poll_mode_inb_rxonly_worker, NULL, SKIP_MAIN);
 		else
@@ -4206,17 +4739,11 @@ ipsec_inb_perf(void)
 			break;
 	}
 
-	if (action_alg == DEFAULT_SEC_ACTION_ALG)
-		destroy_default_ipsec_flow(portid);
-	else
-		destroy_default_flow(portid);
+	destroy_ipsec_inb_ports(true);
+	return ret;
 
-	for (i = 0; i <= (int)num_sas; i++) {
-		if (inb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, inb_sas[i].sa);
-		rte_free(inb_sas[i].sa_data);
-	}
-
+inb_sas_destroy:
+	destroy_ipsec_inb_ports(false);
 	return ret;
 }
 
@@ -4225,32 +4752,45 @@ ipsec_outb_perf(void)
 {
 	enum rte_security_ipsec_tunnel_type tun_type = RTE_SECURITY_IPSEC_TUNNEL_IPV4;
 	struct rte_security_ctx *sec_ctx;
-	unsigned int portid = 0;
 	uint16_t lcore_id;
-	int ret = 0, i;
+	uint16_t pid, pi;
+	int ret = 0;
 
 	TAILQ_INIT(&sa_exp_q);
 
-	sec_ctx = rte_eth_dev_get_sec_ctx(portid);
-	if (sec_ctx == NULL) {
-		printf("Ethernet device doesn't support security features.\n");
+	if (nb_nix_ports == 0) {
+		printf("No ethdev ports in --portmask (non-pcap)\n");
 		return -1;
 	}
 
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		sec_ctx = rte_eth_dev_get_sec_ctx(pid);
+		if (sec_ctx == NULL) {
+			printf("Ethernet device doesn't support security features (port %u).\n",
+			       pid);
+			return -1;
+		}
+	}
+
 	dump_alg_data(sess_conf);
-	ret = setup_ipsec_outb_sessions(portid, sess_conf, tun_type);
-	if (ret) {
-		printf("IPsec sessions creation failed\n");
-		return -1;
+
+	for (pi = 0; pi < nb_nix_ports; pi++) {
+		pid = test_port_ids[pi];
+		ret = setup_ipsec_outb_sessions(pid, sess_conf, tun_type);
+		if (ret) {
+			printf("IPsec outbound sessions creation failed on port %u\n", pid);
+			goto outb_sas_destroy;
+		}
 	}
 
 	printf("\n");
 
-	/* launch per-lcore init on every lcore */
-	if (event_en) {
-		/* Start event dev */
-		ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		return ret;
 
+	if (event_en) {
 		if (loopback && pcap_portid != -1)
 			rte_eal_mp_remote_launch(event_outb_loopback_worker, NULL, SKIP_MAIN);
 		else
@@ -4270,15 +4810,11 @@ ipsec_outb_perf(void)
 			break;
 	}
 
-	if (softexp)
-		rte_eth_dev_callback_unregister(portid, RTE_ETH_EVENT_IPSEC,
-						outb_sa_exp_event_callback, NULL);
-	for (i = 0; i < (int)num_sas; i++) {
-		if (outb_sas[i].sa)
-			rte_security_session_destroy(sec_ctx, outb_sas[i].sa);
-		rte_free(outb_sas[i].sa_data);
-	}
+	destroy_ipsec_outb_ports();
+	return ret;
 
+outb_sas_destroy:
+	destroy_ipsec_outb_ports();
 	return ret;
 }
 
@@ -4396,10 +4932,10 @@ event_ipsec_inb_msns_perf(void)
 
 	printf("\n");
 
-	/* Start event dev */
-	ut_eventdev_start();
+	ret = ut_dev_start();
+	if (ret)
+		goto out;
 
-	/* launch per-lcore init on every lcore */
 	rte_eal_mp_remote_launch(event_inb_worker, NULL, SKIP_MAIN);
 
 	/* Print stats */
