@@ -31,6 +31,8 @@ sources = files(
         'roc_mcs_sec_cfg.c',
         'roc_mcs_stats.c',
         'roc_ml.c',
+        'roc_ml_irq.c',
+        'roc_ml_mbox.c',
         'roc_model.c',
         'roc_nix.c',
         'roc_nix_bpf.c',
