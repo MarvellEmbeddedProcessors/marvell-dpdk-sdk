@@ -922,10 +922,14 @@ cn10k_cpt_ipsec_post_process(struct rte_crypto_op *cop, struct cpt_cn10k_res_s *
 		return;
 	}
 
-	if (mbuf->next == NULL)
+	if (mbuf->next == NULL) {
 		mbuf->data_len = m_len;
-
-	mbuf->pkt_len = m_len;
+		mbuf->pkt_len = m_len;
+	} else if (pktmbuf_set_pkt_len_chain(mbuf, m_len)) {
+		cop->status = RTE_CRYPTO_OP_STATUS_ERROR;
+		cop->aux_flags = res->uc_compcode;
+		plt_err("Output length %u exceeds the mbuf chain", m_len);
+	}
 }
 
 static inline void
@@ -1057,9 +1061,15 @@ cn10k_cpt_tls_post_process(struct rte_crypto_op *cop, struct cpt_cn10k_res_s *re
 	uint16_t m_len = res->rlen;
 
 	if (!res->uc_compcode) {
-		if (mbuf->next == NULL)
+		if (mbuf->next == NULL) {
 			mbuf->data_len = m_len;
-		mbuf->pkt_len = m_len;
+			mbuf->pkt_len = m_len;
+		} else if (pktmbuf_set_pkt_len_chain(mbuf, m_len)) {
+			cop->status = RTE_CRYPTO_OP_STATUS_ERROR;
+			cop->aux_flags = res->uc_compcode;
+			plt_err("Output length %u exceeds the mbuf chain", m_len);
+			return;
+		}
 		cop->param1.tls_record.content_type = (res->spi >> 24) & 0xff;
 		return;
 	}

@@ -5,6 +5,8 @@
 #ifndef _CNXK_CRYPTODEV_OPS_H_
 #define _CNXK_CRYPTODEV_OPS_H_
 
+#include <errno.h>
+
 #include <cryptodev_pmd.h>
 #include <rte_event_crypto_adapter.h>
 
@@ -273,5 +275,24 @@ pktmbuf_trim_chain(struct rte_mbuf *m, uint16_t len)
 	}
 
 	m->pkt_len = new_mlen;
+}
+
+static inline int
+pktmbuf_set_pkt_len_chain(struct rte_mbuf *m, uint16_t len)
+{
+	struct rte_mbuf *seg = m;
+	uint16_t left = len;
+	uint16_t seg_len;
+
+	while (seg != NULL) {
+		seg_len = RTE_MIN(left, seg->data_len);
+		seg->data_len = seg_len;
+		left -= seg_len;
+		seg = seg->next;
+	}
+
+	m->pkt_len = len - left;
+
+	return left ? -EMSGSIZE : 0;
 }
 #endif /* _CNXK_CRYPTODEV_OPS_H_ */

@@ -559,17 +559,9 @@ cn9k_cpt_sec_post_process(struct rte_crypto_op *cop,
 			m->pkt_len = m_len;
 
 			m->data_off += ROC_IE_ON_INB_RPTR_HDR;
-		} else {
-			struct rte_mbuf *temp = m;
-			uint8_t m_len_s = m_len;
-
-			while (m_len_s - temp->data_len > 0) {
-				m_len_s -= temp->data_len;
-				temp = temp->next;
-			}
-
-			temp->data_len = m_len_s;
-			m->pkt_len = m_len;
+		} else if (pktmbuf_set_pkt_len_chain(m, m_len)) {
+			cop->status = RTE_CRYPTO_OP_STATUS_ERROR;
+			plt_err("Output length %u exceeds the mbuf chain", m_len);
 		}
 	}
 }
