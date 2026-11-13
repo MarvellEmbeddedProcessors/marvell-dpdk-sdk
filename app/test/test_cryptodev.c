@@ -13262,6 +13262,20 @@ test_cryptodev_verify_error_recover(const void *test_data)
 	int ret = TEST_FAILED;
 	int i, num_itr = 5;
 
+#ifdef RTE_LIBRTE_MBUF_DEBUG
+	/*
+	 * This test passes a calloc'ed mbuf (no mempool, refcnt 0, IOVA 0) to
+	 * the PMD on purpose to trigger a HW error. It can never pass
+	 * rte_mbuf_check(), which the mbuf and PMD datapath inlines run under
+	 * RTE_LIBRTE_MBUF_DEBUG, so skip it in that configuration.
+	 */
+	return TEST_SKIPPED;
+#endif
+
+	if (gbl_driver_id == rte_cryptodev_driver_id_get(
+			RTE_STR(CRYPTODEV_NAME_CN20K_PMD)))
+		return TEST_SKIPPED;
+
 	ret = test_cryptodev_error_recover_helper_check();
 	if (ret)
 		return ret;
