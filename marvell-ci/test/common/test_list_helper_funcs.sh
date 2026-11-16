@@ -79,7 +79,7 @@ function get_test_extra_args()
 	tst="${tst%% }"
 	IFS=$'\n'
 	for t in ${CMD_EXTRA_ARGS:-}; do
-		if [ "${t%,*}" == "$tst" ]; then
+		if [ "${t%%,*}" == "$tst" ]; then
 			args=${t#*,}
 			break
 		fi
