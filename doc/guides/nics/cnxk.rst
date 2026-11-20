@@ -489,7 +489,7 @@ Runtime Config Options
 
    Force tail drop can be enabled
    by specifying ``force_tail_drop`` devargs parameter.
-   This option is for OCTEON CN10K SoC family.
+   This option is for OCTEON CN10K and CN20K SoC families.
 
    For example::
 
