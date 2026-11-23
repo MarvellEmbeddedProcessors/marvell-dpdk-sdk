@@ -170,7 +170,6 @@ extern int rte_ml_dev_logtype;
  *   - EINVAL if 0 size
  *   - EBUSY if already initialized
  */
-__rte_experimental
 int
 rte_ml_dev_init(size_t dev_max);
 
@@ -180,7 +179,6 @@ rte_ml_dev_init(size_t dev_max);
  * @return
  *   - The total number of usable ML devices.
  */
-__rte_experimental
 uint16_t
 rte_ml_dev_count(void);
 
@@ -194,7 +192,6 @@ rte_ml_dev_count(void);
  *   - 0 if device state is not in ready state.
  *   - 1 if device state is ready state.
  */
-__rte_experimental
 int
 rte_ml_dev_is_valid_dev(int16_t dev_id);
 
@@ -209,7 +206,6 @@ rte_ml_dev_is_valid_dev(int16_t dev_id);
  *   - 0 If the socket could not be determined.
  *   - -EINVAL: if the dev_id value is not valid.
  */
-__rte_experimental
 int
 rte_ml_dev_socket_id(int16_t dev_id);
 
@@ -251,7 +247,6 @@ struct rte_ml_dev_info {
  *   - 0: Success, driver updates the information of the ML device
  *   - < 0: Error code returned by the driver info get function.
  */
-__rte_experimental
 int
 rte_ml_dev_info_get(int16_t dev_id, struct rte_ml_dev_info *dev_info);
 
@@ -291,7 +286,6 @@ struct rte_ml_dev_config {
  *   - 0: Success, device configured.
  *   - < 0: Error code returned by the driver configuration function.
  */
-__rte_experimental
 int
 rte_ml_dev_configure(int16_t dev_id, const struct rte_ml_dev_config *config);
 
@@ -326,7 +320,6 @@ struct rte_ml_dev_qp_conf {
  * @return
  *   - The number of configured queue pairs.
  */
-__rte_experimental
 uint16_t
 rte_ml_dev_queue_pair_count(int16_t dev_id);
 
@@ -349,7 +342,6 @@ rte_ml_dev_queue_pair_count(int16_t dev_id);
  *   - 0: Success, queue pair correctly set up.
  *   - < 0: Queue pair configuration failed.
  */
-__rte_experimental
 int
 rte_ml_dev_queue_pair_setup(int16_t dev_id, uint16_t queue_pair_id,
 			    const struct rte_ml_dev_qp_conf *qp_conf, int socket_id);
@@ -367,7 +359,6 @@ rte_ml_dev_queue_pair_setup(int16_t dev_id, uint16_t queue_pair_id,
  *   - 0: Success, device started.
  *   - <0: Error code of the driver device start function.
  */
-__rte_experimental
 int
 rte_ml_dev_start(int16_t dev_id);
 
@@ -382,7 +373,6 @@ rte_ml_dev_start(int16_t dev_id);
  *   - 0: Success, device stopped.
  *   - <0: Error code of the driver device stop function.
  */
-__rte_experimental
 int
 rte_ml_dev_stop(int16_t dev_id);
 
@@ -396,7 +386,6 @@ rte_ml_dev_stop(int16_t dev_id);
  *  - 0 on successfully closing device.
  *  - <0 on failure to close device.
  */
-__rte_experimental
 int
 rte_ml_dev_close(int16_t dev_id);
 
@@ -516,7 +505,6 @@ struct __rte_cache_aligned rte_ml_op {
  * The return value can be less than the value of the *nb_ops* parameter when the ML device queue
  * is full or if invalid parameters are specified in a *rte_ml_op*.
  */
-__rte_experimental
 uint16_t
 rte_ml_enqueue_burst(int16_t dev_id, uint16_t qp_id, struct rte_ml_op **ops, uint16_t nb_ops);
 
@@ -553,7 +541,6 @@ rte_ml_enqueue_burst(int16_t dev_id, uint16_t qp_id, struct rte_ml_op **ops, uin
  *   The number of operations actually dequeued, which is the number of pointers
  * to *rte_ml_op* structures effectively supplied to the *ops* array.
  */
-__rte_experimental
 uint16_t
 rte_ml_dequeue_burst(int16_t dev_id, uint16_t qp_id, struct rte_ml_op **ops, uint16_t nb_ops);
 
@@ -582,7 +569,6 @@ struct rte_ml_op_error {
  *   - Returns 0 on success
  *   - Returns negative value on failure
  */
-__rte_experimental
 int
 rte_ml_op_error_get(int16_t dev_id, struct rte_ml_op *op, struct rte_ml_op_error *error);
 
@@ -612,7 +598,6 @@ struct rte_ml_dev_stats {
  *   - 0 on success
  *   - -EINVAL: If invalid parameter pointer is provided.
  */
-__rte_experimental
 int
 rte_ml_dev_stats_get(int16_t dev_id, struct rte_ml_dev_stats *stats);
 
@@ -622,7 +607,6 @@ rte_ml_dev_stats_get(int16_t dev_id, struct rte_ml_dev_stats *stats);
  * @param dev_id
  *   The identifier of the device.
  */
-__rte_experimental
 void
 rte_ml_dev_stats_reset(int16_t dev_id);
 
@@ -674,7 +658,6 @@ struct rte_ml_dev_xstats_map {
  *        -EINVAL for invalid mode, model parameters.
  *        -ENOTSUP if the device doesn't support this function.
  */
-__rte_experimental
 int
 rte_ml_dev_xstats_names_get(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, int32_t model_id,
 			    struct rte_ml_dev_xstats_map *xstats_map, uint32_t size);
@@ -696,7 +679,6 @@ rte_ml_dev_xstats_names_get(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, in
  *   - Zero: No error.
  *   - Negative value: -EINVAL if stat not found, -ENOTSUP if not supported.
  */
-__rte_experimental
 int
 rte_ml_dev_xstats_by_name_get(int16_t dev_id, const char *name, uint16_t *stat_id, uint64_t *value);
 
@@ -723,7 +705,6 @@ rte_ml_dev_xstats_by_name_get(int16_t dev_id, const char *name, uint16_t *stat_i
  *        -EINVAL for invalid mode, model id or stat id parameters.
  *        -ENOTSUP if the device doesn't support this function.
  */
-__rte_experimental
 int
 rte_ml_dev_xstats_get(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, int32_t model_id,
 		      const uint16_t stat_ids[], uint64_t values[], uint16_t nb_ids);
@@ -746,7 +727,6 @@ rte_ml_dev_xstats_get(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, int32_t 
  *   - Zero: successfully reset the statistics.
  *   - Negative value: -EINVAL invalid parameters, -ENOTSUP if not supported.
  */
-__rte_experimental
 int
 rte_ml_dev_xstats_reset(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, int32_t model_id,
 			const uint16_t stat_ids[], uint16_t nb_ids);
@@ -762,7 +742,6 @@ rte_ml_dev_xstats_reset(int16_t dev_id, enum rte_ml_dev_xstats_mode mode, int32_
  *   - 0: on success.
  *   - <0: on failure.
  */
-__rte_experimental
 int
 rte_ml_dev_dump(int16_t dev_id, FILE *fd);
 
@@ -776,7 +755,6 @@ rte_ml_dev_dump(int16_t dev_id, FILE *fd);
  *   - -ENOTSUP: if the device doesn't support selftest.
  *   - other values < 0 on failure.
  */
-__rte_experimental
 int
 rte_ml_dev_selftest(int16_t dev_id);
 
@@ -809,7 +787,6 @@ struct rte_ml_model_params {
  *   - 0: Success, Model loaded.
  *   - < 0: Failure, Error code of the model load driver function.
  */
-__rte_experimental
 int
 rte_ml_model_load(int16_t dev_id, struct rte_ml_model_params *params, uint16_t *model_id);
 
@@ -825,7 +802,6 @@ rte_ml_model_load(int16_t dev_id, struct rte_ml_model_params *params, uint16_t *
  *   - 0: Success, Model unloaded.
  *   - < 0: Failure, Error code of the model unload driver function.
  */
-__rte_experimental
 int
 rte_ml_model_unload(int16_t dev_id, uint16_t model_id);
 
@@ -843,7 +819,6 @@ rte_ml_model_unload(int16_t dev_id, uint16_t model_id);
  *   - 0: Success, Model started.
  *   - < 0: Failure, Error code of the model start driver function.
  */
-__rte_experimental
 int
 rte_ml_model_start(int16_t dev_id, uint16_t model_id);
 
@@ -862,7 +837,6 @@ rte_ml_model_start(int16_t dev_id, uint16_t model_id);
  *   - 0: Success, Model stopped.
  *   - < 0: Failure, Error code of the model stop driver function.
  */
-__rte_experimental
 int
 rte_ml_model_stop(int16_t dev_id, uint16_t model_id);
 
@@ -1006,7 +980,6 @@ struct rte_ml_model_info {
  *   - Returns 0 on success
  *   - Returns negative value on failure
  */
-__rte_experimental
 int
 rte_ml_model_info_get(int16_t dev_id, uint16_t model_id, struct rte_ml_model_info *model_info);
 
@@ -1028,7 +1001,6 @@ rte_ml_model_info_get(int16_t dev_id, uint16_t model_id, struct rte_ml_model_inf
  *   - Returns 0 on success
  *   - Returns negative value on failure
  */
-__rte_experimental
 int
 rte_ml_model_params_update(int16_t dev_id, uint16_t model_id, void *buffer);
 
@@ -1053,7 +1025,6 @@ rte_ml_model_params_update(int16_t dev_id, uint16_t model_id, void *buffer);
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_int8(const void *fp32, void *i8, uint64_t nb_elements, float scale,
 			  int8_t zero_point);
@@ -1077,7 +1048,6 @@ rte_ml_io_float32_to_int8(const void *fp32, void *i8, uint64_t nb_elements, floa
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_int8_to_float32(const void *i8, void *fp32, uint64_t nb_elements, float scale,
 			  int8_t zero_point);
@@ -1101,7 +1071,6 @@ rte_ml_io_int8_to_float32(const void *i8, void *fp32, uint64_t nb_elements, floa
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_uint8(const void *fp32, void *ui8, uint64_t nb_elements, float scale,
 			   uint8_t zero_point);
@@ -1125,7 +1094,6 @@ rte_ml_io_float32_to_uint8(const void *fp32, void *ui8, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_uint8_to_float32(const void *ui8, void *fp32, uint64_t nb_elements, float scale,
 			   uint8_t zero_point);
@@ -1149,7 +1117,6 @@ rte_ml_io_uint8_to_float32(const void *ui8, void *fp32, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_int16(const void *fp32, void *i16, uint64_t nb_elements, float scale,
 			   int16_t zero_point);
@@ -1173,7 +1140,6 @@ rte_ml_io_float32_to_int16(const void *fp32, void *i16, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_int16_to_float32(const void *i16, void *fp32, uint64_t nb_elements, float scale,
 			   int16_t zero_point);
@@ -1197,7 +1163,6 @@ rte_ml_io_int16_to_float32(const void *i16, void *fp32, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_uint16(const void *fp32, void *ui16, uint64_t nb_elements, float scale,
 			    uint16_t zero_point);
@@ -1221,7 +1186,6 @@ rte_ml_io_float32_to_uint16(const void *fp32, void *ui16, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_uint16_to_float32(const void *ui16, void *fp32, uint64_t nb_elements, float scale,
 			    uint16_t zero_point);
@@ -1245,7 +1209,6 @@ rte_ml_io_uint16_to_float32(const void *ui16, void *fp32, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_int32(const void *fp32, void *i32, uint64_t nb_elements, float scale,
 			   int32_t zero_point);
@@ -1269,8 +1232,6 @@ rte_ml_io_float32_to_int32(const void *fp32, void *i32, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-
-__rte_experimental
 int
 rte_ml_io_int32_to_float32(const void *i32, void *fp32, uint64_t nb_elements, float scale,
 			   int32_t zero_point);
@@ -1294,7 +1255,6 @@ rte_ml_io_int32_to_float32(const void *i32, void *fp32, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_uint32(const void *fp32, void *ui32, uint64_t nb_elements, float scale,
 			    uint32_t zero_point);
@@ -1318,7 +1278,6 @@ rte_ml_io_float32_to_uint32(const void *fp32, void *ui32, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_uint32_to_float32(const void *ui32, void *fp32, uint64_t nb_elements, float scale,
 			    uint32_t zero_point);
@@ -1342,7 +1301,6 @@ rte_ml_io_uint32_to_float32(const void *ui32, void *fp32, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_int64(const void *fp32, void *i64, uint64_t nb_elements, float scale,
 			   int64_t zero_point);
@@ -1366,7 +1324,6 @@ rte_ml_io_float32_to_int64(const void *fp32, void *i64, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_int64_to_float32(const void *i64, void *fp32, uint64_t nb_elements, float scale,
 			   int64_t zero_point);
@@ -1390,7 +1347,6 @@ rte_ml_io_int64_to_float32(const void *i64, void *fp32, uint64_t nb_elements, fl
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_uint64(const void *fp32, void *ui64, uint64_t nb_elements, float scale,
 			    uint64_t zero_point);
@@ -1414,7 +1370,6 @@ rte_ml_io_float32_to_uint64(const void *fp32, void *ui64, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_uint64_to_float32(const void *ui64, void *fp32, uint64_t nb_elements, float scale,
 			    uint64_t zero_point);
@@ -1434,7 +1389,6 @@ rte_ml_io_uint64_to_float32(const void *ui64, void *fp32, uint64_t nb_elements, 
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_float16(const void *fp32, void *fp16, uint64_t nb_elements);
 
@@ -1453,7 +1407,6 @@ rte_ml_io_float32_to_float16(const void *fp32, void *fp16, uint64_t nb_elements)
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float16_to_float32(const void *fp16, void *fp32, uint64_t nb_elements);
 
@@ -1472,7 +1425,6 @@ rte_ml_io_float16_to_float32(const void *fp16, void *fp32, uint64_t nb_elements)
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_float32_to_bfloat16(const void *fp32, void *bf16, uint64_t nb_elements);
 
@@ -1492,7 +1444,6 @@ rte_ml_io_float32_to_bfloat16(const void *fp32, void *bf16, uint64_t nb_elements
  *      - 0, Success.
  *      - < 0, Error code on failure.
  */
-__rte_experimental
 int
 rte_ml_io_bfloat16_to_float32(const void *bf16, void *fp32, uint64_t nb_elements);
 
@@ -1642,7 +1593,6 @@ rte_ml_io_dequantize(int16_t dev_id, uint16_t model_id, struct rte_ml_buff_seg *
  *  - On success pointer to mempool
  *  - On failure NULL
  */
-__rte_experimental
 struct rte_mempool *
 rte_ml_op_pool_create(const char *name, unsigned int nb_elts, unsigned int cache_size,
 		      uint16_t user_size, int socket_id);
@@ -1654,7 +1604,6 @@ rte_ml_op_pool_create(const char *name, unsigned int nb_elts, unsigned int cache
  *   A pointer to the mempool structure.
  *   If NULL then, the function does nothing.
  */
-__rte_experimental
 void
 rte_ml_op_pool_free(struct rte_mempool *mempool);
 
