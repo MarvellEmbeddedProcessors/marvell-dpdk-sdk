@@ -351,6 +351,7 @@ nix_cqe_xtract_mseg(const union nix_rx_parse_u *rx, struct rte_mbuf *mbuf, uint6
 	const rte_iova_t *eol;
 	uint16_t data_off = 0;
 	bool is_oop = false;
+	bool rx_inj = false;
 	uint16_t l4_off = 0;
 	uint32_t offset = 0;
 	uint8_t ts_rx_off;
@@ -367,6 +368,10 @@ nix_cqe_xtract_mseg(const union nix_rx_parse_u *rx, struct rte_mbuf *mbuf, uint6
 		/* Check if there are no SG's */
 		if (!hdr->w4.gthr_size)
 			return;
+
+		/* Rx Inject packet must have Match ID 0xFFFF or SA IDX 0xFFFFFFFF */
+		rx_inj = (flags & NIX_RX_REAS_F) &&
+			 (hdr->w0.match_id == 0xFFFFU || hdr->w0.cookie == 0xFFFFFFFFU);
 
 		rlen = hdr->w3.rlen;
 		offset = hdr->w2.ptr_offset;
@@ -457,10 +462,11 @@ nix_cqe_xtract_mseg(const union nix_rx_parse_u *rx, struct rte_mbuf *mbuf, uint6
 
 	while (nb_segs) {
 		last_mbuf = mbuf;
-		if ((flags & NIX_RX_REAS_F) && (num_frags || is_oop)) {
+		/* For Rx inject, mbuf chain is already linked */
+		if ((flags & NIX_RX_REAS_F) && (num_frags || is_oop) && !rx_inj) {
 			offset = (*iova_list) % (buf_sz & 0xFFFFFFFF);
 			mbuf->next = (struct rte_mbuf *)((*iova_list) - offset + (buf_sz >> 32));
-		} else {
+		} else if (!rx_inj) {
 			mbuf->next = (struct rte_mbuf *)((*iova_list) - later_skip);
 		}
 		mbuf = mbuf->next;
@@ -519,7 +525,8 @@ nix_cqe_xtract_mseg(const union nix_rx_parse_u *rx, struct rte_mbuf *mbuf, uint6
 
 		mbuf->data_len = sg_len;
 		p = (uintptr_t)&mbuf->rearm_data;
-		*(uint64_t *)p = (rearm & ~0xFFFF) | data_off;
+		if (!(flags & NIX_RX_REAS_F) || !rx_inj)
+			*(uint64_t *)p = (rearm & ~0xFFFF) | data_off;
 
 		sg_cnt++;
 		nb_segs--;
