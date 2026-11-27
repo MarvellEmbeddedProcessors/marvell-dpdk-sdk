@@ -53,24 +53,26 @@ static void HMAC_CTX_free(HMAC_CTX *ctx)
 OSSL_PROVIDER *legacy;
 OSSL_PROVIDER *deflt;
 
-static void ossl_legacy_provider_load(void)
+static int
+ossl_providers_load(void)
 {
-	/* Load Multiple providers into the default (NULL) library context */
-	legacy = OSSL_PROVIDER_load(NULL, "legacy");
-	if (legacy == NULL) {
-		OPENSSL_LOG(WARNING, "Failed to load Legacy provider");
-		return;
-	}
-
+	/* Load default provider first -- always required */
 	deflt = OSSL_PROVIDER_load(NULL, "default");
 	if (deflt == NULL) {
 		OPENSSL_LOG(ERR, "Failed to load Default provider");
-		OSSL_PROVIDER_unload(legacy);
-		return;
+		return -ENOTSUP;
 	}
+
+	/* Load legacy provider -- optional, non-fatal if unavailable */
+	legacy = OSSL_PROVIDER_load(NULL, "legacy");
+	if (legacy == NULL)
+		OPENSSL_LOG(WARNING, "Legacy provider not available");
+
+	return 0;
 }
 
-static void ossl_legacy_provider_unload(void)
+static void
+ossl_providers_unload(void)
 {
 	OSSL_PROVIDER_unload(legacy);
 	OSSL_PROVIDER_unload(deflt);
@@ -4710,6 +4712,14 @@ cryptodev_openssl_create(const char *name,
 	struct rte_cryptodev *dev;
 	struct openssl_private *internals;
 
+# if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
+	if (ossl_providers_load() < 0) {
+		ossl_providers_unload();
+		return -ENOTSUP;
+	}
+	openssl_pmd_caps_init();
+# endif
+
 	dev = rte_cryptodev_pmd_create(name, &vdev->device, init_params);
 	if (dev == NULL) {
 		OPENSSL_LOG(ERR, "failed to create cryptodev vdev");
@@ -4740,21 +4750,14 @@ cryptodev_openssl_create(const char *name,
 
 	rte_cryptodev_pmd_probing_finish(dev);
 
-# if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
-	/* Load legacy provider
-	 * Some algorithms are no longer available in earlier version of openssl,
-	 * unless the legacy provider explicitly loaded. e.g. DES
-	 */
-	ossl_legacy_provider_load();
-	openssl_pmd_caps_init();
-# endif
 	return 0;
 
 init_error:
-	OPENSSL_LOG(ERR, "driver %s: create failed",
-			init_params->name);
-
+	OPENSSL_LOG(ERR, "driver %s: create failed", init_params->name);
 	cryptodev_openssl_remove(vdev);
+# if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
+	ossl_providers_unload();
+# endif
 	return -EFAULT;
 }
 
@@ -4797,7 +4800,7 @@ cryptodev_openssl_remove(struct rte_vdev_device *vdev)
 		return -ENODEV;
 
 # if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
-	ossl_legacy_provider_unload();
+	ossl_providers_unload();
 # endif
 	return rte_cryptodev_pmd_destroy(cryptodev);
 }
